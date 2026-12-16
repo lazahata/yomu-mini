@@ -14,11 +14,11 @@
 #include <cstdio>
 #include <cstring>
 
-#include "core/ReadingFont.h"
-#include "core/Settings.h"
-#include "core/UiList.h"
-#include "core/UiText.h"
-#include "core/fontIds.h"
+#include "app/ReadingFont.h"
+#include "app/Settings.h"
+#include "ui/UiList.h"
+#include "ui/UiText.h"
+#include "ui/fontIds.h"
 #include "screens/UpdateScreen.h"
 
 namespace {

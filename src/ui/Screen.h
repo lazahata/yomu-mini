@@ -2,7 +2,7 @@
 
 #include <memory>
 
-#include "core/MappedInput.h"
+#include "app/MappedInput.h"
 
 class Gfx;
 

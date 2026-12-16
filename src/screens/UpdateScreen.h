@@ -1,7 +1,7 @@
 #pragma once
 
-#include "core/Screen.h"
-#include "core/SdUpdate.h"
+#include "ui/Screen.h"
+#include "update/SdUpdate.h"
 
 class UpdateScreen final : public Screen {
   char firmwarePath[256]{};

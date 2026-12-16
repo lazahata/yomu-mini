@@ -1,4 +1,4 @@
-#include "core/ReadingFont.h"
+#include "app/ReadingFont.h"
 
 #include <HalStorage.h>
 #include <Logging.h>
@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "core/Settings.h"
+#include "app/Settings.h"
 
 namespace fontfile {
 

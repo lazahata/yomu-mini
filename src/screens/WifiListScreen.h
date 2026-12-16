@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "core/Screen.h"
+#include "ui/Screen.h"
 #include "network/WifiManager.h"
 
 class WifiListScreen final : public Screen {

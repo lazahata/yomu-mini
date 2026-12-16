@@ -1,4 +1,4 @@
-#include "core/BookCache.h"
+#include "app/BookCache.h"
 
 #include <HalStorage.h>
 #include <Logging.h>
@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "core/Settings.h"
+#include "app/Settings.h"
 
 namespace BookCache {
 

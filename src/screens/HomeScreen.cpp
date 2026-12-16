@@ -10,11 +10,11 @@
 
 #include <cstdio>
 
-#include "core/ReadingFont.h"
-#include "core/Settings.h"
-#include "core/UiList.h"
-#include "core/UiText.h"
-#include "core/fontIds.h"
+#include "app/ReadingFont.h"
+#include "app/Settings.h"
+#include "ui/UiList.h"
+#include "ui/UiText.h"
+#include "ui/fontIds.h"
 
 void HomeScreen::refreshMenu() {
   const bool hasContinue = settings.lastBookPath[0] != '\0' && Storage.exists(settings.lastBookPath) &&

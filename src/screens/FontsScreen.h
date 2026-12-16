@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "core/Screen.h"
+#include "ui/Screen.h"
 
 class FontsScreen final : public Screen {
   struct Entry {

@@ -15,14 +15,15 @@
 #include <WiFi.h>
 #include <builtinFonts/all.h>
 
-#include "core/MappedInput.h"
-#include "core/Power.h"
-#include "core/ReadingFont.h"
-#include "core/ScreenManager.h"
-#include "core/Settings.h"
-#include "core/UiText.h"
-#include "core/fontIds.h"
+#include "app/MappedInput.h"
+#include "app/Power.h"
+#include "app/ReadingFont.h"
+#include "app/SdLog.h"
+#include "app/Settings.h"
 #include "network/WifiCredentialStore.h"
+#include "ui/ScreenManager.h"
+#include "ui/UiText.h"
+#include "ui/fontIds.h"
 
 #ifndef YOMU_VERSION
 #define YOMU_VERSION "dev"
@@ -116,6 +117,7 @@ void setup() {
   }
   LOG_INF("MAIN", "SD ready");
   migrateDataDir();
+  sdlog::begin();
 
   HalSystem::checkPanic();
   settings.load();
@@ -128,6 +130,7 @@ void setup() {
     case HalGPIO::WakeupReason::PowerButton:
       if (!gpio.verifyPowerButtonWakeup(800, true)) {
         LOG_INF("MAIN", "Power press too short, sleeping");
+        sdlog::flush();
         powerManager.startDeepSleep(gpio);
       } else {
         LOG_INF("MAIN", "Power wake, waiting for button release");
@@ -146,6 +149,7 @@ void setup() {
       break;
     case HalGPIO::WakeupReason::AfterUSBPower:
       LOG_INF("MAIN", "USB-power wake, sleeping");
+      sdlog::flush();
       powerManager.startDeepSleep(gpio);
       break;
     default:
@@ -186,5 +190,6 @@ void loop() {
   const uint8_t tiltMode = power::tiltLocked() ? TiltPageTurn::TILT_OFF : settings.tiltPageTurn;
   halTiltSensor.update(tiltMode, PanelOrientation::PORTRAIT, screenManager.isReader());
   screenManager.loop();
+  sdlog::poll();
   power::idleDelay();
 }

@@ -12,12 +12,12 @@
 
 #include <HalTiltSensor.h>
 
-#include "core/BookCache.h"
-#include "core/Power.h"
-#include "core/ReadingFont.h"
-#include "core/Settings.h"
-#include "core/UiText.h"
-#include "core/fontIds.h"
+#include "app/BookCache.h"
+#include "app/Power.h"
+#include "app/ReadingFont.h"
+#include "app/Settings.h"
+#include "ui/UiText.h"
+#include "ui/fontIds.h"
 #include "screens/ChapterSelectionScreen.h"
 
 namespace {
@@ -181,13 +181,6 @@ void ReaderScreen::loop() {
       finish();
     }
     return;
-  }
-
-  // Opportunistic: finish any deferred post-page-render RAM cleanup here,
-  // before checking input, so it lands in idle time rather than the next
-  // page's blocking render.
-  if (book) {
-    book->flushPendingCleanup(gfx);
   }
 
   if (input.wasReleased(MappedInput::Button::Back)) {

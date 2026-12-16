@@ -2,7 +2,7 @@
 
 #include <string>
 
-#include "core/Screen.h"
+#include "ui/Screen.h"
 
 class WifiListScreen;
 

@@ -21,10 +21,14 @@ struct Settings {
   uint8_t tiltPageTurn = 0;  // 0 = off, 1 = on (flick either direction pages forward)
   char lastBookPath[200]{};
   uint8_t trueSleepMinutes = kSleepNone;  // deep sleep; see kSleep*
-  uint8_t clockHasBeenSynced = 0;         // set after a successful NTP write to the RTC
+  static constexpr uint8_t kClockTzUnset = 0;
+  static constexpr uint8_t kClockTzAuto = 1;
+  static constexpr uint8_t kClockTzManual = 2;
+  static constexpr uint8_t kUtcOffsetMax = 104;
+  uint8_t clockHasBeenSynced = 0;         // timezone mode: kClockTzUnset / kClockTzAuto / kClockTzManual
   uint8_t clockUtcOffsetQ = 48;           // 48 = UTC+0; 15-minute steps, 0 = UTC-12, 104 = UTC+14
-  uint16_t ntpSyncYear = 0;               // UTC year of last NTP; 0 = never
-  uint8_t ntpSyncMonth = 0;               // 1-12; NTP at most once per calendar month
+  uint16_t ntpSyncYear = 0;               // reserved (was firmware NTP year; kept for settings.bin layout)
+  uint8_t ntpSyncMonth = 0;               // reserved (was firmware NTP month; kept for settings.bin layout)
   char fontFile[80]{};                    // empty, or a .ttf / .otf / .ttc basename in /.yomu/fonts/
   // Was the UI language. Kept so settings.bin stays the same size.
   uint8_t reservedLanguage = 0;

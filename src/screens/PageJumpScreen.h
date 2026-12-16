@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <string>
 
-#include "core/Screen.h"
+#include "ui/Screen.h"
 
 class ReaderScreen;
 

@@ -4,7 +4,7 @@
 
 #include <cstring>
 
-#include "core/fontIds.h"
+#include "ui/fontIds.h"
 
 MessageScreen::MessageScreen(Gfx& gfx, MappedInput& input, const char* message) : Screen("Message", gfx, input) {
   snprintf(text, sizeof(text), "%s", message ? message : "");

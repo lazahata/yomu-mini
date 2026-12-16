@@ -1,9 +1,9 @@
-#include "core/Screen.h"
+#include "ui/Screen.h"
 
 #include <Gfx.h>
 #include <Logging.h>
 
-#include "core/ScreenManager.h"
+#include "ui/ScreenManager.h"
 
 void Screen::onEnter() {
   LOG_DBG("SCR", "Enter %s", name);

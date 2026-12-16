@@ -7,9 +7,9 @@
 #include <algorithm>
 #include <cstdio>
 
-#include "core/UiList.h"
-#include "core/UiText.h"
-#include "core/fontIds.h"
+#include "ui/UiList.h"
+#include "ui/UiText.h"
+#include "ui/fontIds.h"
 #include "network/WifiCredentialStore.h"
 #include "network/WifiSession.h"
 #include "screens/FileTransferScreen.h"

@@ -3,7 +3,7 @@
 #include <Gfx.h>
 #include <BookFace.h>
 
-#include "core/fontIds.h"
+#include "ui/fontIds.h"
 
 // Shared list-screen drawing. Menu screens (Home, Settings) use a wider inset;
 // file/chapter lists use the full-width row.

@@ -77,10 +77,9 @@ void logPrintf(const char* level, const char* origin, const char* format, ...) {
   }
 #endif
   addToLogRingBuffer(buf);
-  // SD sink: INF/ERR only, and never as an urgent flush. The display and SD
-  // share SPI; a flush on every line stalls buttons and page turns.
+  // SD sink: INF/ERR only; ERR signals urgent flush (when not deferred).
   if (logSink && level[0] != 'D') {
-    logSink(buf, false);
+    logSink(buf, level[0] == 'E');
   }
 }
 

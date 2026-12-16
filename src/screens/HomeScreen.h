@@ -2,7 +2,7 @@
 
 #include <BookFace.h>
 
-#include "core/Screen.h"
+#include "ui/Screen.h"
 
 class HomeScreen final : public Screen {
   int index = 0;

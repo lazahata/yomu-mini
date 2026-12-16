@@ -10,11 +10,11 @@
 
 #include <cstdio>
 
-#include "core/BookCache.h"
-#include "core/Settings.h"
-#include "core/UiList.h"
-#include "core/UiText.h"
-#include "core/fontIds.h"
+#include "app/BookCache.h"
+#include "app/Settings.h"
+#include "ui/UiList.h"
+#include "ui/UiText.h"
+#include "ui/fontIds.h"
 #include "screens/FontsScreen.h"
 
 #ifndef YOMU_VERSION

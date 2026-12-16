@@ -7,8 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "core/UiText.h"
-#include "core/fontIds.h"
+#include "ui/UiText.h"
+#include "ui/fontIds.h"
 #include "screens/ReaderScreen.h"
 
 namespace {

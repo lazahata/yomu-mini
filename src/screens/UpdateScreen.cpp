@@ -9,8 +9,8 @@
 #include <cstdio>
 #include <cstring>
 
-#include "core/UiText.h"
-#include "core/fontIds.h"
+#include "ui/UiText.h"
+#include "ui/fontIds.h"
 
 namespace {
 const char* fileName(const char* path) {

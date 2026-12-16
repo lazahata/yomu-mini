@@ -1,4 +1,4 @@
-#include "core/Power.h"
+#include "app/Power.h"
 
 #include <Arduino.h>
 #include <Gfx.h>
@@ -8,8 +8,9 @@
 #include <HalTiltSensor.h>
 #include <Logging.h>
 
-#include "core/ScreenManager.h"
-#include "core/Settings.h"
+#include "app/SdLog.h"
+#include "app/Settings.h"
+#include "ui/ScreenManager.h"
 
 extern Gfx gfx;
 
@@ -47,9 +48,6 @@ int iosPtToPx(const int pt) {
 }
 
 void paintReaderCornerDots(const bool gyroOff, const bool powerOff) {
-  // Leave the current page on the panel. Resync the gray baseline so FAST
-  // only drives the markers instead of promoting to a flashing HALF.
-  gfx.cleanupGrayscaleBuffers();
   const int dot = iosPtToPx(8);
   if (gyroOff) {
     gfx.fillRect(1, 1, dot, dot, true);
@@ -70,6 +68,7 @@ void enterDeepSleep(HalGPIO& gpio) {
   }
   halTiltSensor.deepSleep();
   display.deepSleep();
+  sdlog::flush();
   powerManager.startDeepSleep(gpio);
 }
 

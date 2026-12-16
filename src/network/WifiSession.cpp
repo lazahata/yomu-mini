@@ -5,8 +5,8 @@
 #include <Logging.h>
 #include <ScratchHeap.h>
 
-#include "core/UiText.h"
-#include "core/fontIds.h"
+#include "ui/UiText.h"
+#include "ui/fontIds.h"
 #include "network/WifiManager.h"
 
 void WifiSession::begin() { ScratchHeap::release(); }

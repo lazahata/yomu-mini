@@ -5,7 +5,7 @@
 #include <memory>
 #include <vector>
 
-#include "core/Screen.h"
+#include "ui/Screen.h"
 
 class ReaderScreen final : public Screen {
   char bookPath[256]{};
