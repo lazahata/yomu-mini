@@ -6,18 +6,15 @@
 
 #include <cstdio>
 
-#include "core/UiText.h"
-#include "core/fontIds.h"
-#include "network/ClockSync.h"
+#include "ui/UiText.h"
+#include "ui/fontIds.h"
 #include "network/WifiSession.h"
 
 void FileTransferScreen::onEnter() {
   Screen::onEnter();
   // Keep the radio awake and allow the AP to come back without a reboot.
-  // NTP (monthly) / timezone HTTP must finish before WebServer binds sockets.
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
-  ClockSync::onWifiConnected();
   started = server.begin();
   if (!started) {
     LOG_ERR("XFER", "Failed to start file transfer server");

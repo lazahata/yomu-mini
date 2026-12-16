@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <ESPmDNS.h>
+#include <HalClock.h>
 #include <HalGPIO.h>
 #include <HalStorage.h>
 #include <Logging.h>
@@ -12,11 +13,12 @@
 #include <cstdio>
 #include <cstring>
 
-#include "core/BookCache.h"
-#include "core/ReadingFont.h"
-#include "core/Settings.h"
+#include "app/BookCache.h"
+#include "app/ReadingFont.h"
+#include "app/SdLog.h"
+#include "app/Settings.h"
 #include "network/FileTransferDetail.h"
-#include "network/html/FileManagerPage.h"
+#include "network/html/FileManagerPage.generated.h"
 
 #ifndef YOMU_VERSION
 #define YOMU_VERSION "dev"
@@ -34,8 +36,9 @@ bool FileTransferServer::begin() {
 
   // Query-string args aren't parsed for raw-body requests; path/name travel
   // as headers. Body size is WebServer::clientContentLength().
-  static const char* kCollectedHeaders[] = {"X-File-Path", "X-File-Name", "X-Upload-Offset", "X-Upload-Total"};
-  server->collectHeaders(kCollectedHeaders, 4);
+  static const char* kCollectedHeaders[] = {"X-File-Path", "X-File-Name", "X-Upload-Offset", "X-Upload-Total",
+                                            "X-Chunk-Crc", "X-Upload-Crc"};
+  server->collectHeaders(kCollectedHeaders, 6);
 
   if (!installUploadHandler()) {
     return false;
@@ -43,12 +46,14 @@ bool FileTransferServer::begin() {
 
   server->on("/", HTTP_GET, [this]() { handleRoot(); });
   server->on("/api/status", HTTP_GET, [this]() { handleStatus(); });
+  server->on("/api/time", HTTP_POST, [this]() { handleTime(); });
   server->on("/api/timezone", HTTP_POST, [this]() { handleTimezone(); });
   server->on("/api/files", HTTP_GET, [this]() { handleFileList(); });
   server->on("/api/fonts", HTTP_GET, [this]() { handleFonts(); });
   server->on("/api/fonts/select", HTTP_POST, [this]() { handleFontSelect(); });
   server->on("/api/fonts/delete", HTTP_POST, [this]() { handleFontDelete(); });
   server->on("/download", HTTP_GET, [this]() { handleDownload(); });
+  server->on("/upload/status", HTTP_GET, [this]() { handleUploadStatus(); });
   server->on("/upload/cancel", HTTP_POST, [this]() { handleUploadCancel(); });
   server->on("/mkdir", HTTP_POST, [this]() { handleMkdir(); });
   server->on("/rename", HTTP_POST, [this]() { handleRename(); });
@@ -79,6 +84,8 @@ bool FileTransferServer::begin() {
 
 void FileTransferServer::stop() {
   resetUpload(true);
+  sdlog::setDeferred(false);
+  sdlog::flush();
   if (mdnsStarted) {
     MDNS.end();
     mdnsStarted = false;
@@ -102,17 +109,97 @@ void FileTransferServer::handleClient() {
 }
 
 void FileTransferServer::handleRoot() const {
+  server->sendHeader("Content-Encoding", "gzip");
   server->sendHeader("Cache-Control", "no-store");
-  server->send_P(200, "text/html", FILE_MANAGER_PAGE);
+  server->send_P(200, "text/html; charset=utf-8", reinterpret_cast<const char*>(kFileManagerPageGz),
+                 kFileManagerPageGzLen);
 }
 
 void FileTransferServer::handleStatus() const {
-  char json[256];
+  char json[320];
   snprintf(json, sizeof(json),
            "{\"version\":\"" YOMU_VERSION
-           "\",\"ip\":\"%s\",\"ssid\":\"%s\",\"freeHeap\":%lu,\"uptime\":%lu,\"utcOffsetQ\":%u}",
+           "\",\"ip\":\"%s\",\"ssid\":\"%s\",\"freeHeap\":%lu,\"uptime\":%lu,\"utcOffsetQ\":%u,"
+           "\"tzManual\":%s,\"rtc\":%s}",
            WiFi.localIP().toString().c_str(), WiFi.SSID().c_str(), static_cast<unsigned long>(ESP.getFreeHeap()),
-           static_cast<unsigned long>(millis() / 1000), settings.clockUtcOffsetQ);
+           static_cast<unsigned long>(millis() / 1000), settings.clockUtcOffsetQ,
+           settings.clockHasBeenSynced == Settings::kClockTzManual ? "true" : "false",
+           halClock.isAvailable() ? "true" : "false");
+  server->send(200, "application/json", json);
+}
+
+void FileTransferServer::handleTime() {
+  const bool hasTime = server->hasArg("h") || server->hasArg("m") || server->hasArg("s");
+  const bool hasOffset = server->hasArg("offsetQ");
+  if (!hasTime && !hasOffset) {
+    server->send(400, "application/json", "{\"ok\":false,\"error\":\"Missing time or offsetQ\"}");
+    return;
+  }
+
+  int year = 2026;
+  int month = 1;
+  int day = 1;
+  int hour = 0;
+  int minute = 0;
+  int second = 0;
+  if (hasTime) {
+    if (!server->hasArg("h") || !server->hasArg("m") || !server->hasArg("s")) {
+      server->send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid UTC time\"}");
+      return;
+    }
+    hour = atoi(server->arg("h").c_str());
+    minute = atoi(server->arg("m").c_str());
+    second = atoi(server->arg("s").c_str());
+    if (server->hasArg("y")) year = atoi(server->arg("y").c_str());
+    if (server->hasArg("mo")) month = atoi(server->arg("mo").c_str());
+    if (server->hasArg("d")) day = atoi(server->arg("d").c_str());
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 || month < 1 || month > 12 ||
+        day < 1 || day > 31) {
+      server->send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid UTC time\"}");
+      return;
+    }
+  }
+
+  uint8_t newOffsetQ = settings.clockUtcOffsetQ;
+  uint8_t newTzMode = settings.clockHasBeenSynced;
+  if (hasOffset) {
+    const int q = atoi(server->arg("offsetQ").c_str());
+    if (q < 0 || q > Settings::kUtcOffsetMax) {
+      server->send(400, "application/json", "{\"ok\":false,\"error\":\"offsetQ must be 0-104\"}");
+      return;
+    }
+    newOffsetQ = static_cast<uint8_t>(q);
+    const bool manual = server->hasArg("manual") && server->arg("manual") == "1";
+    newTzMode = manual ? Settings::kClockTzManual : Settings::kClockTzAuto;
+  }
+
+  bool rtcSet = false;
+  if (hasTime) {
+    if (halClock.isAvailable()) {
+      if (!halClock.setUtc(static_cast<uint16_t>(year), static_cast<uint8_t>(month), static_cast<uint8_t>(day),
+                           static_cast<uint8_t>(hour), static_cast<uint8_t>(minute), static_cast<uint8_t>(second))) {
+        server->send(500, "application/json", "{\"ok\":false,\"error\":\"Could not set RTC\"}");
+        return;
+      }
+      rtcSet = true;
+    } else if (!hasOffset) {
+      server->send(503, "application/json", "{\"ok\":false,\"error\":\"RTC not available\"}");
+      return;
+    }
+  }
+
+  if (hasOffset && (settings.clockUtcOffsetQ != newOffsetQ || settings.clockHasBeenSynced != newTzMode)) {
+    settings.clockUtcOffsetQ = newOffsetQ;
+    settings.clockHasBeenSynced = newTzMode;
+    settings.save();
+    LOG_INF("XFER", "Timezone set to q=%u (%s)", static_cast<unsigned>(newOffsetQ),
+            newTzMode == Settings::kClockTzManual ? "manual" : "auto");
+  }
+
+  char json[96];
+  snprintf(json, sizeof(json), "{\"ok\":true,\"rtc\":%s,\"utcOffsetQ\":%u}",
+           (hasTime ? rtcSet : halClock.isAvailable()) ? "true" : "false",
+           static_cast<unsigned>(settings.clockUtcOffsetQ));
   server->send(200, "application/json", json);
 }
 
@@ -122,15 +209,12 @@ void FileTransferServer::handleTimezone() {
     return;
   }
   const int q = atoi(server->arg("offsetQ").c_str());
-  if (q < 0 || q > 104) {
+  if (q < 0 || q > Settings::kUtcOffsetMax) {
     server->send(400, "text/plain", "offsetQ must be 0–104 (UTC−12 to UTC+14, 15 min steps)");
     return;
   }
   settings.clockUtcOffsetQ = static_cast<uint8_t>(q);
-  // Manual choice wins over the one-shot HTTP timezone lookup.
-  if (!settings.clockHasBeenSynced) {
-    settings.clockHasBeenSynced = 1;
-  }
+  settings.clockHasBeenSynced = Settings::kClockTzManual;
   settings.save();
   LOG_INF("XFER", "Timezone set to q=%d", q);
   server->send(200, "text/plain", "OK");

@@ -39,10 +39,16 @@ class FileTransferServer {
     HalFile file;
     std::string destPath;
     std::string partialPath;
+    std::string metaPath;
     bool success = false;
     bool chunkOpen = false;
     bool lastChunk = false;
+    bool hasChunkCrc = false;
+    bool hasTotalCrc = false;
     int statusCode = 500;
+    uint32_t expectChunkCrc = 0;
+    uint32_t runningChunkCrc = 0xFFFFFFFFu;
+    uint32_t expectTotalCrc = 0;
     uint64_t totalSize = 0;
     uint64_t received = 0;
     uint64_t chunkOffset = 0;
@@ -59,6 +65,7 @@ class FileTransferServer {
 
   void handleRoot() const;
   void handleStatus() const;
+  void handleTime();
   void handleTimezone();
   void handleFileList() const;
   void handleFonts() const;
@@ -89,9 +96,11 @@ class FileTransferServer {
   void handleUploadEnd(size_t totalBytes);
   void handleUploadAbort();
   void handleUploadCancel();
+  void handleUploadStatus() const;
   void sendUploadResponse() const;
   void writeUploadBytes(const uint8_t* data, size_t len);
   void flushWriteBuffer();
+  void writeUploadMeta() const;
   // Position `upload.file` so this request's body is written at `offset`.
   // False leaves statusCode set and the previous prefix untouched.
   bool openPartial(const std::string& dest, uint64_t offset, uint64_t total, uint64_t chunkLen);

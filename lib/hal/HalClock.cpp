@@ -1,22 +1,14 @@
 #include "HalClock.h"
 
 #include <Logging.h>
-#include <WiFi.h>
-#include <esp_sntp.h>
-#include <time.h>
+
+#include <cstdio>
 
 HalClock halClock;  // Singleton instance
 
 void HalClock::begin() {
   _available = _sdkRtc.begin();
   LOG_INF("CLK", _available ? "SDK RTC found" : "RTC not found");
-}
-
-bool HalClock::nowUtc(Rtc::DateTime& dt) const {
-  if (!_available) {
-    return false;
-  }
-  return _sdkRtc.now(dt);
 }
 
 bool HalClock::getTime(uint8_t& hour, uint8_t& minute) const {
@@ -79,50 +71,26 @@ bool HalClock::formatTime(char* buf, size_t bufSize, uint8_t utcOffsetQuarterHou
   return true;
 }
 
-bool HalClock::syncFromNTP() {
-  if (!_available) return false;
-
-  if (WiFi.status() != WL_CONNECTED) {
-    LOG_ERR("CLK", "WiFi not connected, cannot sync NTP");
+bool HalClock::setUtc(const uint16_t year, const uint8_t month, const uint8_t day, const uint8_t hour,
+                      const uint8_t minute, const uint8_t second) {
+  if (!_available || hour > 23 || minute > 59 || second > 59 || month < 1 || month > 12 || day < 1 || day > 31) {
     return false;
   }
-
-  LOG_INF("CLK", "Starting NTP sync...");
-  configTzTime("UTC0", "pool.ntp.org", "time.nist.gov");
-
-  // Wait for SNTP sync to complete (up to 5 seconds)
-  constexpr int maxAttempts = 50;
-  for (int i = 0; i < maxAttempts; i++) {
-    if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) {
-      time_t now = time(nullptr);
-      struct tm timeinfo;
-      gmtime_r(&now, &timeinfo);
-
-      Rtc::DateTime dt;
-      dt.year = static_cast<uint16_t>(timeinfo.tm_year + 1900);
-      dt.month = static_cast<uint8_t>(timeinfo.tm_mon + 1);
-      dt.day = static_cast<uint8_t>(timeinfo.tm_mday);
-      dt.hour = static_cast<uint8_t>(timeinfo.tm_hour);
-      dt.minute = static_cast<uint8_t>(timeinfo.tm_min);
-      dt.second = static_cast<uint8_t>(timeinfo.tm_sec);
-      dt.weekday = static_cast<uint8_t>(timeinfo.tm_wday);
-      if (_sdkRtc.set(dt)) {
-        _lastPollMs = 0;
-        _cachedHour = dt.hour;
-        _cachedMinute = dt.minute;
-        _hasCachedTime = true;
-        LOG_INF("CLK", "RTC set to %04u-%02u-%02u %02u:%02u:%02u UTC", dt.year, dt.month, dt.day, dt.hour, dt.minute,
-                dt.second);
-        esp_sntp_stop();
-        return true;
-      }
-      esp_sntp_stop();
-      return false;
-    }
-    delay(100);
+  Rtc::DateTime dt{};
+  dt.year = year >= 2020 ? year : 2026;
+  dt.month = month;
+  dt.day = day;
+  dt.hour = hour;
+  dt.minute = minute;
+  dt.second = second;
+  if (!_sdkRtc.set(dt)) {
+    return false;
   }
-
-  LOG_ERR("CLK", "NTP sync timed out");
-  esp_sntp_stop();
-  return false;
+  _lastPollMs = 0;
+  _cachedHour = dt.hour;
+  _cachedMinute = dt.minute;
+  _hasCachedTime = true;
+  LOG_INF("CLK", "RTC set to %04u-%02u-%02u %02u:%02u:%02u UTC", dt.year, dt.month, dt.day, dt.hour, dt.minute,
+          dt.second);
+  return true;
 }

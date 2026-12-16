@@ -10,9 +10,10 @@
 #include <cstring>
 #include <new>
 
-#include "core/BookCache.h"
-#include "core/ReadingFont.h"
-#include "core/Settings.h"
+#include "app/BookCache.h"
+#include "app/ReadingFont.h"
+#include "app/SdLog.h"
+#include "app/Settings.h"
 
 class FileTransferServer::RawUploadHandler : public RequestHandler {
   FileTransferServer& owner;
@@ -99,6 +100,31 @@ void FileTransferServer::writeUploadBytes(const uint8_t* data, size_t len) {
   upload.statusCode = 503;
 }
 
+namespace {
+constexpr uint32_t kUploadMetaMagic = 0x314D5055u;  // "UPM1"
+
+struct UploadMeta {
+  uint32_t magic = kUploadMetaMagic;
+  uint32_t totalCrc = 0;
+  uint64_t totalSize = 0;
+  uint64_t received = 0;
+};
+}  // namespace
+
+void FileTransferServer::writeUploadMeta() const {
+  if (!upload.hasTotalCrc || upload.metaPath.empty()) {
+    return;
+  }
+  UploadMeta m{};
+  m.totalCrc = upload.expectTotalCrc;
+  m.totalSize = upload.totalSize;
+  m.received = upload.received;
+  HalFile f;
+  if (Storage.openFileForWrite("XFER", upload.metaPath.c_str(), f)) {
+    f.write(&m, sizeof(m));
+  }
+}
+
 void FileTransferServer::resetUpload(bool removePartial) {
   upload.writeBufferPos = 0;
   upload.preallocatedSize = 0;
@@ -109,14 +135,26 @@ void FileTransferServer::resetUpload(bool removePartial) {
   upload.totalSize = 0;
   upload.chunkOpen = false;
   upload.lastChunk = false;
+  upload.hasChunkCrc = false;
+  upload.hasTotalCrc = false;
+  upload.expectChunkCrc = 0;
+  upload.runningChunkCrc = 0xFFFFFFFFu;
+  upload.expectTotalCrc = 0;
   upload.success = false;
   upload.statusCode = 500;
   const std::string partial = upload.partialPath;
+  const std::string meta = upload.metaPath;
   Storage.recoverCard(nullptr);
   upload.file = HalFile();
-  if (removePartial && !partial.empty()) {
-    Storage.remove(partial.c_str());
+  if (removePartial) {
+    if (!partial.empty()) {
+      Storage.remove(partial.c_str());
+    }
+    if (!meta.empty()) {
+      Storage.remove(meta.c_str());
+    }
     upload.partialPath.clear();
+    upload.metaPath.clear();
     upload.destPath.clear();
   }
 }
@@ -162,13 +200,18 @@ bool FileTransferServer::rewindPartial(uint64_t offset) {
 
 bool FileTransferServer::commitPartial() {
   const std::string partial = upload.partialPath;
+  const std::string meta = upload.metaPath;
   const uint64_t expect = upload.received;
   auto reject = [&](const char* why) {
     LOG_ERR("XFER", "%s %s (%lu bytes)", why, partial.c_str(), static_cast<unsigned long>(expect));
     Storage.recoverCard(nullptr);
     upload.file = HalFile();
     Storage.remove(partial.c_str());
+    if (!meta.empty()) {
+      Storage.remove(meta.c_str());
+    }
     upload.partialPath.clear();
+    upload.metaPath.clear();
     upload.success = false;
     upload.statusCode = 409;
   };
@@ -192,34 +235,95 @@ bool FileTransferServer::commitPartial() {
     reject("Size mismatch");
     return false;
   }
-  std::unique_ptr<uint8_t[]> tailBuf;
-  uint8_t* tail = upload.writeBuffer.get();
-  if (!tail) {
-    tailBuf = makeUniqueNoThrow<uint8_t[]>(1024);
-    tail = tailBuf.get();
+  std::unique_ptr<uint8_t[]> scratch;
+  uint8_t* buf = upload.writeBuffer.get();
+  size_t bufCap = UploadState::kWriteBufferSize;
+  if (!buf) {
+    scratch = makeUniqueNoThrow<uint8_t[]>(1024);
+    buf = scratch.get();
+    bufCap = 1024;
   }
-  if (!tail) {
+  if (!buf) {
     check = HalFile();
     reject("OOM");
     return false;
   }
-  const uint32_t tailN = sz < 1024 ? static_cast<uint32_t>(sz) : 1024;
-  const uint64_t tailOff = sz - tailN;
-  bool got = check.seek64(tailOff) && check.read(tail, tailN) == static_cast<int>(tailN);
-  if (!got) {
-    Storage.recoverCard(nullptr);
-    check = HalFile();
-    if (!Storage.openFileForRead("XFER", partial.c_str(), check)) {
-      reject("Could not reread");
+
+  uint8_t tail[1024]{};
+  uint32_t tailN = 0;
+  if (upload.hasTotalCrc) {
+    // Full on-card readback CRC-32 verification before publishing.
+    uint32_t crc = 0xFFFFFFFFu;
+    uint64_t done = 0;
+    uint32_t sincePump = 0;
+    while (done < sz) {
+      const uint64_t rem = sz - done;
+      const size_t want = rem < bufCap ? static_cast<size_t>(rem) : bufCap;
+      int got = check.read(buf, want);
+      if (got <= 0) {
+        Storage.recoverCard(nullptr);
+        check = HalFile();
+        if (!Storage.openFileForRead("XFER", partial.c_str(), check) || !check.seek64(done)) {
+          reject("Verify reread failed");
+          return false;
+        }
+        got = check.read(buf, want);
+        if (got <= 0) {
+          check = HalFile();
+          reject("Verify read failed");
+          return false;
+        }
+      }
+      const uint32_t n = static_cast<uint32_t>(got);
+      crc = xfer::crc32Update(crc, buf, n);
+      // Maintain rolling last-1024 bytes for EPUB EOCD verification.
+      if (n >= sizeof(tail)) {
+        memcpy(tail, buf + (n - sizeof(tail)), sizeof(tail));
+        tailN = sizeof(tail);
+      } else if (tailN + n <= sizeof(tail)) {
+        memcpy(tail + tailN, buf, n);
+        tailN += n;
+      } else {
+        const uint32_t drop = tailN + n - static_cast<uint32_t>(sizeof(tail));
+        memmove(tail, tail + drop, tailN - drop);
+        memcpy(tail + (tailN - drop), buf, n);
+        tailN = sizeof(tail);
+      }
+      done += n;
+      sincePump += n;
+      if (sincePump >= 16384) {
+        xfer::pumpNetwork();
+        sincePump = 0;
+      }
+    }
+    const uint32_t actualCrc = crc ^ 0xFFFFFFFFu;
+    if (actualCrc != upload.expectTotalCrc) {
+      LOG_ERR("XFER", "On-card CRC mismatch got=%08lx want=%08lx", static_cast<unsigned long>(actualCrc),
+              static_cast<unsigned long>(upload.expectTotalCrc));
+      check = HalFile();
+      reject("CRC mismatch");
       return false;
     }
-    got = check.seek64(tailOff) && check.read(tail, tailN) == static_cast<int>(tailN);
+  } else {
+    tailN = sz < sizeof(tail) ? static_cast<uint32_t>(sz) : static_cast<uint32_t>(sizeof(tail));
+    const uint64_t tailOff = sz - tailN;
+    bool got = check.seek64(tailOff) && check.read(tail, tailN) == static_cast<int>(tailN);
+    if (!got) {
+      Storage.recoverCard(nullptr);
+      check = HalFile();
+      if (!Storage.openFileForRead("XFER", partial.c_str(), check)) {
+        reject("Could not reread");
+        return false;
+      }
+      got = check.seek64(tailOff) && check.read(tail, tailN) == static_cast<int>(tailN);
+    }
+    if (!got) {
+      check = HalFile();
+      reject("End unreadable");
+      return false;
+    }
   }
-  if (!got) {
-    check = HalFile();
-    reject("End unreadable");
-    return false;
-  }
+
   const char* leaf = xfer::basenameOf(upload.destPath.c_str());
   const size_t leafN = strlen(leaf);
   if (xfer::endsWithIgnoreCase(leaf, leafN, ".epub") && !xfer::tailHasEocd(tail, tailN)) {
@@ -368,6 +472,7 @@ bool FileTransferServer::openPartial(const std::string& dest, uint64_t offset, u
 
   upload.destPath = dest;
   upload.partialPath = partial;
+  upload.metaPath = partial + ".meta";
   upload.totalSize = total;
   upload.chunkOffset = offset;
   upload.chunkExpected = chunkLen;
@@ -382,6 +487,7 @@ bool FileTransferServer::openPartial(const std::string& dest, uint64_t offset, u
 }
 
 void FileTransferServer::handleUploadStart() {
+  sdlog::setDeferred(true);
   server->client().setNoDelay(true);
   server->client().setTimeout(xfer::kUploadSocketTimeoutMs);
 
@@ -389,6 +495,11 @@ void FileTransferServer::handleUploadStart() {
   upload.chunkOpen = false;
   upload.chunkGot = 0;
   upload.writeBufferPos = 0;
+  upload.hasChunkCrc = false;
+  upload.hasTotalCrc = false;
+  upload.expectChunkCrc = 0;
+  upload.runningChunkCrc = 0xFFFFFFFFu;
+  upload.expectTotalCrc = 0;
   upload.statusCode = 500;
 
   const std::string dir = WebServer::urlDecode(server->header("X-File-Path")).c_str();
@@ -430,6 +541,24 @@ void FileTransferServer::handleUploadStart() {
     upload.statusCode = 400;
     return;
   }
+  const String chunkCrcRaw = server->header("X-Chunk-Crc");
+  const String totalCrcRaw = server->header("X-Upload-Crc");
+  if (chunkCrcRaw.length() > 0) {
+    if (!xfer::parseHexU32(chunkCrcRaw.c_str(), upload.expectChunkCrc)) {
+      LOG_ERR("XFER", "Bad X-Chunk-Crc");
+      upload.statusCode = 400;
+      return;
+    }
+    upload.hasChunkCrc = true;
+  }
+  if (totalCrcRaw.length() > 0) {
+    if (!xfer::parseHexU32(totalCrcRaw.c_str(), upload.expectTotalCrc)) {
+      LOG_ERR("XFER", "Bad X-Upload-Crc");
+      upload.statusCode = 400;
+      return;
+    }
+    upload.hasTotalCrc = true;
+  }
   if (!openPartial(dest, offset, total, chunkLen)) {
     return;
   }
@@ -446,6 +575,9 @@ void FileTransferServer::handleUploadChunk(const uint8_t* data, size_t len) {
     upload.success = false;
     upload.statusCode = 400;
     return;
+  }
+  if (upload.hasChunkCrc) {
+    upload.runningChunkCrc = xfer::crc32Update(upload.runningChunkCrc, data, len);
   }
   if (!upload.writeBuffer) {
     writeUploadBytes(data, len);
@@ -482,6 +614,13 @@ void FileTransferServer::handleUploadEnd(size_t totalBytes) {
     LOG_ERR("XFER", "Short upload body");
     upload.success = false;
   }
+  if (upload.success && upload.hasChunkCrc && (upload.runningChunkCrc ^ 0xFFFFFFFFu) != upload.expectChunkCrc) {
+    LOG_ERR("XFER", "Chunk CRC mismatch at %lu got=%08lx want=%08lx", static_cast<unsigned long>(upload.chunkOffset),
+            static_cast<unsigned long>(upload.runningChunkCrc ^ 0xFFFFFFFFu),
+            static_cast<unsigned long>(upload.expectChunkCrc));
+    upload.success = false;
+    upload.statusCode = 409;
+  }
   if (!upload.success) {
     if (upload.statusCode == 200) {
       upload.statusCode = 500;
@@ -513,6 +652,7 @@ void FileTransferServer::handleUploadEnd(size_t totalBytes) {
   upload.chunkOpen = false;
   if (!upload.lastChunk) {
     upload.file.flush();
+    writeUploadMeta();
     xfer::pumpNetwork();
     LOG_INF("XFER", "Chunk %lu/%lu %s", static_cast<unsigned long>(upload.received),
             static_cast<unsigned long>(upload.totalSize), upload.destPath.c_str());
@@ -549,6 +689,10 @@ void FileTransferServer::handleUploadEnd(size_t totalBytes) {
     upload.statusCode = 500;
     return;
   }
+  if (!upload.metaPath.empty()) {
+    Storage.remove(upload.metaPath.c_str());
+    upload.metaPath.clear();
+  }
   upload.partialPath.clear();
   upload.preallocatedSize = 0;
 
@@ -558,10 +702,13 @@ void FileTransferServer::handleUploadEnd(size_t totalBytes) {
     BookCache::removeFor(upload.destPath.c_str());
   }
   LOG_INF("XFER", "Uploaded %s (%lu bytes)", upload.destPath.c_str(), static_cast<unsigned long>(upload.received));
+  sdlog::setDeferred(false);
+  sdlog::flush();
   xfer::pumpNetwork();
 }
 
 void FileTransferServer::handleUploadAbort() {
+  sdlog::setDeferred(false);
   LOG_ERR("XFER", "Slice stalled at %lu of %s (free %u), partial kept",
           static_cast<unsigned long>(upload.chunkOffset), upload.destPath.c_str(),
           static_cast<unsigned>(ESP.getFreeHeap()));
@@ -586,15 +733,48 @@ void FileTransferServer::handleUploadCancel() {
     return;
   }
   const std::string partial = dest + ".partial";
+  const std::string meta = partial + ".meta";
   if (upload.partialPath == partial) {
     resetUpload(true);
   } else {
     Storage.remove(partial.c_str());
+    Storage.remove(meta.c_str());
   }
+  sdlog::setDeferred(false);
   server->send(200, "text/plain", "OK");
 }
 
+void FileTransferServer::handleUploadStatus() const {
+  const std::string dir = server->hasArg("path") ? server->arg("path").c_str() : "";
+  const std::string name = server->hasArg("name") ? server->arg("name").c_str() : "";
+  uint64_t size = 0;
+  uint32_t crc = 0;
+  std::string dest;
+  if (!server->hasArg("size") || !server->hasArg("crc") || !xfer::parseU64(server->arg("size").c_str(), size) ||
+      !xfer::parseHexU32(server->arg("crc").c_str(), crc) || !xfer::resolveUploadDest(dir.c_str(), name.c_str(), dest)) {
+    server->send(200, "application/json", "{\"resume\":0}");
+    return;
+  }
+  const std::string partial = dest + ".partial";
+  const std::string metaPath = partial + ".meta";
+  uint64_t resume = 0;
+  HalFile mf;
+  UploadMeta m{};
+  if (Storage.openFileForRead("XFER", metaPath.c_str(), mf) && mf.read(&m, sizeof(m)) == static_cast<int>(sizeof(m)) &&
+      m.magic == kUploadMetaMagic && m.totalSize == size && m.totalCrc == crc && m.received > 0 && m.received < size) {
+    mf.close();
+    HalFile pf;
+    if (Storage.openFileForRead("XFER", partial.c_str(), pf) && pf.fileSize64() >= m.received) {
+      resume = m.received;
+    }
+  }
+  char json[48];
+  snprintf(json, sizeof(json), "{\"resume\":%lu}", static_cast<unsigned long>(resume));
+  server->send(200, "application/json", json);
+}
+
 void FileTransferServer::sendUploadResponse() const {
+  sdlog::setDeferred(false);
   server->sendHeader("Connection", "close");
   if (upload.success) {
     if (!upload.lastChunk) {

@@ -1,8 +1,4 @@
-#pragma once
-
-// File manager page served by FileTransferServer. Plain HTML/CSS/JS, no build
-// step and no external libraries — list/upload/download/mkdir/rename/move/delete.
-static const char FILE_MANAGER_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -244,7 +240,7 @@ footer {
     <div class="setting">
       <div class="meta">
         <div class="name">Timezone</div>
-        <div class="sub">UTC offset for the clock</div>
+        <div class="sub">UTC offset for the clock (synced automatically from browser)</div>
       </div>
       <select id="tzSelect"></select>
     </div>
@@ -260,11 +256,42 @@ let uploadActive = false;
 let uploadCanceled = false;
 let uploadName = "";
 let uploadDir = "/";
+let uploadTotalCrc = "";
 const UPLOAD_CHUNK = 1048576;
 const UPLOAD_TRIES = 8;
 const UPLOAD_RETRY_WAIT_MS = 1500;
 const ICO_DIR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>';
 const ICO_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/></svg>';
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32Update(crc, u8) {
+  let c = crc >>> 0;
+  for (let i = 0; i < u8.length; i++) c = CRC_TABLE[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+  return c >>> 0;
+}
+
+function crc32Hex(crc) {
+  return ((crc ^ 0xFFFFFFFF) >>> 0).toString(16).padStart(8, "0");
+}
+
+async function computeFileCrc(file) {
+  let crc = 0xFFFFFFFF;
+  for (let off = 0; off < file.size; off += UPLOAD_CHUNK) {
+    if (uploadCanceled) return "";
+    const buf = await file.slice(off, Math.min(off + UPLOAD_CHUNK, file.size)).arrayBuffer();
+    crc = crc32Update(crc, new Uint8Array(buf));
+  }
+  return crc32Hex(crc);
+}
 
 function status(msg, kind) {
   const el = document.getElementById("status");
@@ -277,6 +304,7 @@ function uploadBusy() { return uploadActive || activeUpload || retryTimer; }
 function resetUploadUi() {
   uploadActive = false;
   activeUpload = null;
+  uploadTotalCrc = "";
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
   const dropZone = document.getElementById("dropZone");
   document.getElementById("uploadProgress").style.display = "none";
@@ -465,10 +493,9 @@ function showUploadProgress(loaded, total, speed) {
   status(msg);
 }
 
-// One POST per 1 MB. A dropped connection retries that slice. The device gives
-// up a quiet slice after 5s, so wait briefly and send it again. HTTP 409 means
-// the device no longer has the prefix, so the file starts over once.
-function upload(file) {
+// One POST per 1 MB with per-chunk and whole-file CRC-32. Re-dropping an
+// interrupted file checks /upload/status to resume from the verified prefix.
+async function upload(file) {
   if (!file) return;
   if (file.name.length > 255) {
     status("Filename too long (max 255 characters)", "bad");
@@ -489,23 +516,56 @@ function upload(file) {
   cancelBtn.style.display = "inline-flex";
   dropZone.classList.add("busy");
   dropZone.querySelector(".drop-title").textContent = file.name;
-  dropZone.querySelector(".drop-sub").textContent = "sending to device";
-  showUploadProgress(0, file.size, 0);
-  sendSlice(file, 0, false);
+  dropZone.querySelector(".drop-sub").textContent = "hashing file";
+  status("Computing checksum…");
+
+  try {
+    uploadTotalCrc = await computeFileCrc(file);
+  } catch (e) {
+    resetUploadUi();
+    status("Could not read file", "bad");
+    return;
+  }
+  if (uploadCanceled) return;
+
+  let startOffset = 0;
+  try {
+    const q = "path=" + encodeURIComponent(uploadDir) + "&name=" + encodeURIComponent(file.name) +
+              "&size=" + file.size + "&crc=" + uploadTotalCrc;
+    const r = await fetch("/upload/status?" + q);
+    if (r.ok) {
+      const st = await r.json();
+      if (st && st.resume > 0 && st.resume < file.size) {
+        startOffset = st.resume;
+      }
+    }
+  } catch (_) {}
+  if (uploadCanceled) return;
+
+  dropZone.querySelector(".drop-sub").textContent = startOffset > 0 ? "resuming transfer" : "sending to device";
+  showUploadProgress(startOffset, file.size, 0);
+  sendSlice(file, startOffset, false);
 }
 
-function sendSlice(file, offset, didRestart) {
+async function sendSlice(file, offset, didRestart) {
   if (uploadCanceled) return;
   const end = Math.min(offset + UPLOAD_CHUNK, file.size);
-  postSlice(file, file.slice(offset, end), offset, 1, didRestart);
+  const blob = file.slice(offset, end);
+  let chunkCrc = "";
+  try {
+    const buf = await blob.arrayBuffer();
+    chunkCrc = crc32Hex(crc32Update(0xFFFFFFFF, new Uint8Array(buf)));
+  } catch (_) {}
+  if (uploadCanceled) return;
+  postSlice(file, blob, offset, chunkCrc, 1, didRestart);
 }
 
-function retrySlice(file, blob, offset, attempt, didRestart) {
+function retrySlice(file, blob, offset, chunkCrc, attempt, didRestart) {
   activeUpload = null;
   if (uploadCanceled) return;
   if (attempt >= UPLOAD_TRIES) {
     resetUploadUi();
-    status("Upload failed — wait a moment and try again", "bad");
+    status("Upload failed — re-drop the file to resume", "bad");
     return;
   }
   const sub = document.querySelector("#dropZone .drop-sub");
@@ -513,11 +573,11 @@ function retrySlice(file, blob, offset, attempt, didRestart) {
   status("Connection dropped, retrying…");
   retryTimer = setTimeout(() => {
     retryTimer = null;
-    postSlice(file, blob, offset, attempt + 1, didRestart);
+    postSlice(file, blob, offset, chunkCrc, attempt + 1, didRestart);
   }, UPLOAD_RETRY_WAIT_MS);
 }
 
-function postSlice(file, blob, offset, attempt, didRestart) {
+function postSlice(file, blob, offset, chunkCrc, attempt, didRestart) {
   if (uploadCanceled) return;
   const sub = document.querySelector("#dropZone .drop-sub");
   if (sub && attempt === 1) sub.textContent = "sending to device";
@@ -549,16 +609,16 @@ function postSlice(file, blob, offset, attempt, didRestart) {
   xhr.onload = () => {
     finish(() => {
       if (xhr.status === 0) {
-        retrySlice(file, blob, offset, attempt, didRestart);
+        retrySlice(file, blob, offset, chunkCrc, attempt, didRestart);
         return;
       }
       if (xhr.status === 409) {
         if (didRestart || offset === 0) {
           resetUploadUi();
-          status("Upload failed — the device lost the partial file", "bad");
+          status("Upload verification failed — please try again", "bad");
           return;
         }
-        status("Device lost the partial file, starting over…");
+        status("Device requested restart, starting over…");
         retryTimer = setTimeout(() => { retryTimer = null; sendSlice(file, 0, true); }, 400);
         return;
       }
@@ -578,8 +638,8 @@ function postSlice(file, blob, offset, attempt, didRestart) {
       status(xhr.responseText || "Upload failed", "bad");
     });
   };
-  xhr.onerror = () => { finish(() => retrySlice(file, blob, offset, attempt, didRestart)); };
-  xhr.ontimeout = () => { finish(() => retrySlice(file, blob, offset, attempt, didRestart)); };
+  xhr.onerror = () => { finish(() => retrySlice(file, blob, offset, chunkCrc, attempt, didRestart)); };
+  xhr.ontimeout = () => { finish(() => retrySlice(file, blob, offset, chunkCrc, attempt, didRestart)); };
   xhr.onabort = () => {
     settled = true;
     activeUpload = null;
@@ -594,6 +654,8 @@ function postSlice(file, blob, offset, attempt, didRestart) {
   xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
   xhr.setRequestHeader("X-Upload-Offset", String(offset));
   xhr.setRequestHeader("X-Upload-Total", String(file.size));
+  if (chunkCrc) xhr.setRequestHeader("X-Chunk-Crc", chunkCrc);
+  if (uploadTotalCrc) xhr.setRequestHeader("X-Upload-Crc", uploadTotalCrc);
   xhr.send(blob);
 }
 
@@ -696,10 +758,10 @@ for (let q = 0; q <= 104; q++) {
   tzSelect.appendChild(opt);
 }
 tzSelect.onchange = () => {
-  fetch("/api/timezone", {
+  fetch("/api/time", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: "offsetQ=" + encodeURIComponent(tzSelect.value)
+    body: "offsetQ=" + encodeURIComponent(tzSelect.value) + "&manual=1"
   })
     .then(r => {
       if (!r.ok) throw new Error("save failed");
@@ -708,6 +770,34 @@ tzSelect.onchange = () => {
     .catch(e => status("Error: " + e, "bad"));
 };
 
+function syncBrowserClock(s) {
+  const now = new Date();
+  const params = new URLSearchParams();
+  if (s.rtc) {
+    params.set("y", String(now.getUTCFullYear()));
+    params.set("mo", String(now.getUTCMonth() + 1));
+    params.set("d", String(now.getUTCDate()));
+    params.set("h", String(now.getUTCHours()));
+    params.set("m", String(now.getUTCMinutes()));
+    params.set("s", String(now.getUTCSeconds()));
+  }
+  const browserQ = Math.round((-now.getTimezoneOffset()) / 15) + 48;
+  if (!s.tzManual && browserQ >= 0 && browserQ <= 104) {
+    params.set("offsetQ", String(browserQ));
+  }
+  if (!params.toString()) return;
+  fetch("/api/time", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: params.toString()
+  })
+    .then(r => r.ok ? r.json() : null)
+    .then(res => {
+      if (res && res.utcOffsetQ !== undefined) tzSelect.value = String(res.utcOffsetQ);
+    })
+    .catch(() => {});
+}
+
 fetch("/api/status").then(r => r.json()).then(s => {
   const bits = ["yomu"];
   if (s.version) bits.push(s.version);
@@ -715,10 +805,10 @@ fetch("/api/status").then(r => r.json()).then(s => {
   if (s.ip) bits.push(s.ip);
   document.getElementById("foot").textContent = bits.join("  ·  ");
   if (s.utcOffsetQ !== undefined) tzSelect.value = String(s.utcOffsetQ);
+  syncBrowserClock(s);
 }).catch(() => {});
 
 load();
 </script>
 </body>
 </html>
-)HTML";

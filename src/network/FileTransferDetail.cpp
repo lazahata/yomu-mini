@@ -8,8 +8,8 @@
 #include <cstring>
 #include <vector>
 
-#include "core/BookCache.h"
-#include "core/ReadingFont.h"
+#include "app/BookCache.h"
+#include "app/ReadingFont.h"
 
 namespace xfer {
 
@@ -64,7 +64,10 @@ bool isPartialName(const char* name) {
   const size_t n = strlen(name);
   constexpr char kSuffix[] = ".partial";
   constexpr size_t kLen = sizeof(kSuffix) - 1;
-  return n >= kLen && memcmp(name + (n - kLen), kSuffix, kLen) == 0;
+  constexpr char kMeta[] = ".partial.meta";
+  constexpr size_t kMetaLen = sizeof(kMeta) - 1;
+  return (n >= kLen && memcmp(name + (n - kLen), kSuffix, kLen) == 0) ||
+         (n >= kMetaLen && memcmp(name + (n - kMetaLen), kMeta, kMetaLen) == 0);
 }
 
 // Decimal only. Empty and any non-digit fail so a bad header cannot resume
@@ -86,6 +89,45 @@ bool parseU64(const char* s, uint64_t& out) {
   }
   out = n;
   return true;
+}
+
+bool parseHexU32(const char* s, uint32_t& out) {
+  if (!s || !s[0]) {
+    return false;
+  }
+  uint32_t v = 0;
+  int digits = 0;
+  for (const char* p = s; *p; ++p) {
+    uint32_t d = 0;
+    if (*p >= '0' && *p <= '9') {
+      d = static_cast<uint32_t>(*p - '0');
+    } else if (*p >= 'a' && *p <= 'f') {
+      d = static_cast<uint32_t>(*p - 'a' + 10);
+    } else if (*p >= 'A' && *p <= 'F') {
+      d = static_cast<uint32_t>(*p - 'A' + 10);
+    } else {
+      return false;
+    }
+    if (++digits > 8) {
+      return false;
+    }
+    v = (v << 4) | d;
+  }
+  out = v;
+  return digits > 0;
+}
+
+uint32_t crc32Update(uint32_t crc, const uint8_t* data, const size_t len) {
+  static constexpr uint32_t kTbl[16] = {
+      0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu, 0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
+      0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu, 0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu,
+  };
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    crc = (crc >> 4) ^ kTbl[crc & 0x0Fu];
+    crc = (crc >> 4) ^ kTbl[crc & 0x0Fu];
+  }
+  return crc;
 }
 
 // The macOS save panel appends ".ttf" again when the suggested name already

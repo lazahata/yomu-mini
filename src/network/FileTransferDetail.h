@@ -14,6 +14,8 @@ const char* basenameOf(const char* path);
 bool isProtectedPath(const char* path);
 bool isPartialName(const char* name);
 bool parseU64(const char* s, uint64_t& out);
+bool parseHexU32(const char* s, uint32_t& out);
+uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t len);
 bool tailHasEocd(const uint8_t* tail, uint32_t n);
 bool endsWithIgnoreCase(const char* s, size_t n, const char* ext);
 bool resolveUploadDest(const char* dir, const char* name, std::string& dest);
