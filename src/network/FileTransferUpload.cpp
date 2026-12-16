@@ -1,61 +1,27 @@
 #include "network/FileTransferServer.h"
 
-#include "network/FileTransferDetail.h"
-
-#include <Arduino.h>
+#include <HalTime.h>
 #include <Logging.h>
 #include <Memory.h>
-#include <WebServer.h>
+#include <esp_system.h>
 
 #include <cstring>
-#include <new>
 
 #include "app/BookCache.h"
 #include "app/ReadingFont.h"
 #include "app/SdLog.h"
 #include "app/Settings.h"
-
-class FileTransferServer::RawUploadHandler : public RequestHandler {
-  FileTransferServer& owner;
-
- public:
-  explicit RawUploadHandler(FileTransferServer& owner) : owner(owner) {}
-
-  bool canHandle(WebServer& /*server*/, HTTPMethod method, const String& uri) override {
-    return method == HTTP_POST && uri == "/upload";
-  }
-  bool canRaw(WebServer& /*server*/, const String& uri) override { return uri == "/upload"; }
-
-  void raw(WebServer& /*server*/, const String& /*uri*/, HTTPRaw& raw) override {
-    switch (raw.status) {
-      case RAW_START:
-        owner.handleUploadStart();
-        break;
-      case RAW_WRITE:
-        owner.handleUploadChunk(raw.buf, raw.currentSize);
-        break;
-      case RAW_END:
-        owner.handleUploadEnd(raw.totalSize);
-        break;
-      case RAW_ABORTED:
-        owner.handleUploadAbort();
-        break;
-    }
-  }
-
-  bool handle(WebServer& /*server*/, HTTPMethod /*method*/, const String& /*uri*/) override {
-    owner.sendUploadResponse();
-    return true;
-  }
-};
+#include "network/FileTransferDetail.h"
+#include "network/HttpServer.h"
 
 bool FileTransferServer::installUploadHandler() {
-  uploadHandler = new (std::nothrow) RawUploadHandler(*this);
-  if (!uploadHandler) {
-    LOG_ERR("XFER", "OOM: upload handler");
-    return false;
-  }
-  server->addHandler(uploadHandler);
+  HttpServer::RawHandler handler;
+  handler.onStart = [this]() { handleUploadStart(); };
+  handler.onWrite = [this](const uint8_t* data, const size_t len) { handleUploadChunk(data, len); };
+  handler.onEnd = [this](const uint64_t totalBytes) { handleUploadEnd(totalBytes); };
+  handler.onAbort = [this]() { handleUploadAbort(); };
+  handler.onRespond = [this]() { sendUploadResponse(); };
+  server->onRaw("/upload", HttpMethod::Post, std::move(handler));
   return true;
 }
 
@@ -488,9 +454,6 @@ bool FileTransferServer::openPartial(const std::string& dest, uint64_t offset, u
 
 void FileTransferServer::handleUploadStart() {
   sdlog::setDeferred(true);
-  server->client().setNoDelay(true);
-  server->client().setTimeout(xfer::kUploadSocketTimeoutMs);
-
   upload.success = false;
   upload.chunkOpen = false;
   upload.chunkGot = 0;
@@ -502,8 +465,8 @@ void FileTransferServer::handleUploadStart() {
   upload.expectTotalCrc = 0;
   upload.statusCode = 500;
 
-  const std::string dir = WebServer::urlDecode(server->header("X-File-Path")).c_str();
-  const std::string name = WebServer::urlDecode(server->header("X-File-Name")).c_str();
+  const std::string dir = HttpServer::urlDecode(server->header("X-File-Path"));
+  const std::string name = HttpServer::urlDecode(server->header("X-File-Name"));
   if (name.empty()) {
     LOG_ERR("XFER", "Upload missing X-File-Name header");
     upload.statusCode = 400;
@@ -516,11 +479,11 @@ void FileTransferServer::handleUploadStart() {
     return;
   }
 
-  const String offRaw = server->header("X-Upload-Offset");
-  const String totalRaw = server->header("X-Upload-Total");
-  const bool hasOff = offRaw.length() > 0;
-  const bool hasTotal = totalRaw.length() > 0;
-  const int contentLength = server->clientContentLength();
+  const std::string offRaw = server->header("X-Upload-Offset");
+  const std::string totalRaw = server->header("X-Upload-Total");
+  const bool hasOff = !offRaw.empty();
+  const bool hasTotal = !totalRaw.empty();
+  const int64_t contentLength = server->contentLength();
   if (contentLength < 0 || hasOff != hasTotal) {
     LOG_ERR("XFER", "Bad upload headers");
     upload.statusCode = 400;
@@ -541,9 +504,9 @@ void FileTransferServer::handleUploadStart() {
     upload.statusCode = 400;
     return;
   }
-  const String chunkCrcRaw = server->header("X-Chunk-Crc");
-  const String totalCrcRaw = server->header("X-Upload-Crc");
-  if (chunkCrcRaw.length() > 0) {
+  const std::string chunkCrcRaw = server->header("X-Chunk-Crc");
+  const std::string totalCrcRaw = server->header("X-Upload-Crc");
+  if (!chunkCrcRaw.empty()) {
     if (!xfer::parseHexU32(chunkCrcRaw.c_str(), upload.expectChunkCrc)) {
       LOG_ERR("XFER", "Bad X-Chunk-Crc");
       upload.statusCode = 400;
@@ -551,7 +514,7 @@ void FileTransferServer::handleUploadStart() {
     }
     upload.hasChunkCrc = true;
   }
-  if (totalCrcRaw.length() > 0) {
+  if (!totalCrcRaw.empty()) {
     if (!xfer::parseHexU32(totalCrcRaw.c_str(), upload.expectTotalCrc)) {
       LOG_ERR("XFER", "Bad X-Upload-Crc");
       upload.statusCode = 400;
@@ -602,15 +565,14 @@ void FileTransferServer::handleUploadChunk(const uint8_t* data, size_t len) {
   upload.chunkGot += len;
 }
 
-void FileTransferServer::handleUploadEnd(size_t totalBytes) {
+void FileTransferServer::handleUploadEnd(uint64_t totalBytes) {
   if (!upload.chunkOpen) {
     return;
   }
   if (upload.success) {
     flushWriteBuffer();
   }
-  if (upload.success && (upload.chunkGot != upload.chunkExpected ||
-                         static_cast<uint64_t>(totalBytes) != upload.chunkExpected)) {
+  if (upload.success && (upload.chunkGot != upload.chunkExpected || totalBytes != upload.chunkExpected)) {
     LOG_ERR("XFER", "Short upload body");
     upload.success = false;
   }
@@ -711,7 +673,7 @@ void FileTransferServer::handleUploadAbort() {
   sdlog::setDeferred(false);
   LOG_ERR("XFER", "Slice stalled at %lu of %s (free %u), partial kept",
           static_cast<unsigned long>(upload.chunkOffset), upload.destPath.c_str(),
-          static_cast<unsigned>(ESP.getFreeHeap()));
+          static_cast<unsigned>(esp_get_free_heap_size()));
   if (!upload.chunkOpen) {
     upload.success = false;
     return;
@@ -775,7 +737,6 @@ void FileTransferServer::handleUploadStatus() const {
 
 void FileTransferServer::sendUploadResponse() const {
   sdlog::setDeferred(false);
-  server->sendHeader("Connection", "close");
   if (upload.success) {
     if (!upload.lastChunk) {
       server->send(200, "text/plain", "OK");
@@ -794,9 +755,8 @@ void FileTransferServer::sendUploadResponse() const {
     return;
   }
   // 503: the slice failed and the prefix is still on the card. Dropping the
-  // connection makes the page resend this slice. A 500 would stop the upload.
+  // connection without a response makes the page resend this slice.
   if (upload.statusCode == 503) {
-    server->client().stop();
     return;
   }
   const int code = (upload.statusCode == 400 || upload.statusCode == 409 || upload.statusCode == 507)

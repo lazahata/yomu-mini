@@ -1,8 +1,10 @@
 #include "Uc8279X4Driver.h"
 
-#include <Arduino.h>
-#include <BoardConfig.h>
-#include <string.h>
+#include <HalTime.h>
+#include <X4cPins.h>
+#include <driver/gpio.h>
+
+#include <cstring>
 
 // Orientation of the visible-row stream, switchable per build for field A/B.
 // Defaults (0/0) = the stock convention, HARDWARE-CONFIRMED upright on a field
@@ -70,7 +72,7 @@ const GrayLut* selectAaLuts() {
   // set. Reserved 0x69 (and anything unknown) falls back to the 0x68 bytes —
   // the reference defines no AA waveform for it, and its init/built-in paths
   // are identical.
-  return BoardConfig::ACTIVE.displayControllerVariant == 0x02 ? kXtfAa02 : kXtfAa68;
+  return x4c::displayControllerVariant() == 0x02 ? kXtfAa02 : kXtfAa68;
 }
 }  // namespace
 
@@ -99,16 +101,13 @@ const Uc8279X4Config& uc8279X4DefaultConfig() {
 // Visible geometry comes from the active BoardProfile (X4 Pro, 800x480).
 Uc8279X4Driver::Uc8279X4Driver(const Uc8279X4Config& cfg)
     : _cfg(cfg),
-      _w(BoardConfig::ACTIVE.displayWidth),
-      _h(BoardConfig::ACTIVE.displayHeight),
-      _wb(BoardConfig::ACTIVE.displayWidth / 8),
+      _w(x4c::kDisplayWidth),
+      _h(x4c::kDisplayHeight),
+      _wb(x4c::kDisplayWidthBytes),
       _tresH(cfg.tresHeight),
-      _bufferSize(static_cast<uint32_t>(BoardConfig::ACTIVE.displayWidth / 8) * BoardConfig::ACTIVE.displayHeight) {}
+      _bufferSize(x4c::kDisplayBufferSize) {}
 
-uint32_t Uc8279X4Driver::spiHz() const {
-  // UC8279 serial write timing is rated to 20 MHz, same as the rest of the family.
-  return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 16000000;
-}
+uint32_t Uc8279X4Driver::spiHz() const { return x4c::kEpdSpiHz; }
 
 PanelGeometry Uc8279X4Driver::geometry() const { return {_w, _h, _wb, _bufferSize}; }
 
@@ -134,12 +133,7 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
   bus.cmd(CMD_PFS);
   bus.data(_cfg.pfs);
 
-  // The stock X4 Classic UC8279 PLL hook is a no-op. Other X4-family panels
-  // program the PLL here.
-  if (!BoardConfig::isX4Classic()) {
-    bus.cmd(CMD_PLL);
-    bus.data(_cfg.pll);
-  }
+  // The stock X4 Classic UC8279 PLL hook is a no-op.
 
   bus.cmd(CMD_GATE_SCAN);
   bus.data(_cfg.gateScan);
@@ -273,7 +267,7 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   {
     const int8_t busyPin = bus.pins().busy;
     const unsigned long t0 = millis();
-    while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
+    while (gpio_get_level(static_cast<gpio_num_t>(busyPin)) == 1 && millis() - t0 < 50) delay(1);
   }
   _pendingPartial = fast;
   _pendingTurnOff = turnOff;

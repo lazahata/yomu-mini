@@ -1,21 +1,12 @@
 {
   "name": "SDCardManager",
   "version": "2.0.0",
-  "description": "Vendored FreeInk SDCardManager. Local additions: freeBytes, recoverCard, and a 20 MHz X3 SD clock on the shared panel SPI. Do not edit the submodule copy.",
-  "keywords": "sd, sdfat, storage, fs",
-  "authors": [
-    {
-      "name": "FreeInk SDK Contributors"
-    }
-  ],
+  "description": "X4 Classic ESP-IDF 1-bit SDMMC backend for SdFat.",
+  "keywords": "sd, sdfat, sdmmc, storage, fs",
   "dependencies": {
-    "greiman/SdFat": "^2.3.1"
+    "greiman/SdFat": "^2.3.1",
+    "hal": "*",
+    "Logging": "*"
   },
-  "platforms": "espressif32",
-  "frameworks": [
-    "arduino"
-  ],
-  "build": {
-    "extraScript": "inject_build_flags.py"
-  }
+  "platforms": "espressif32"
 }

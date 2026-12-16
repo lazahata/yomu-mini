@@ -1,36 +1,79 @@
 #include "HalClock.h"
 
+#include <HalTime.h>
 #include <Logging.h>
 
 #include <cstdio>
 
+#include "X4cI2c.h"
+#include "X4cPins.h"
+
 HalClock halClock;  // Singleton instance
 
+namespace {
+
+// BM8563 / PCF8563 register map.
+constexpr uint8_t kRegControlStatus1 = 0x00;
+constexpr uint8_t kRegTime = 0x02;  // seconds, minutes, hours, days, weekdays, months, years
+constexpr uint8_t kRegClkout = 0x0D;
+constexpr uint8_t kClkoutDisabled = 0x00;
+constexpr uint8_t kVlFlag = 0x80;  // seconds bit7: oscillator stopped / voltage low
+
+uint8_t bcdToDec(const uint8_t v) { return static_cast<uint8_t>((v >> 4) * 10u + (v & 0x0Fu)); }
+uint8_t decToBcd(const uint8_t v) { return static_cast<uint8_t>(((v / 10u) << 4) | (v % 10u)); }
+
+bool readUtcTime(uint8_t& hour, uint8_t& minute) {
+  uint8_t raw[7] = {};
+  if (!x4ci2c::readRegs(x4c::kAddrPcf8563, kRegTime, raw, sizeof(raw))) {
+    return false;
+  }
+  if (raw[0] & kVlFlag) {
+    return false;  // oscillator stopped -> time not trustworthy
+  }
+  minute = bcdToDec(raw[1] & 0x7Fu);
+  hour = bcdToDec(raw[2] & 0x3Fu);
+  return hour <= 23 && minute <= 59;
+}
+
+}  // namespace
+
 void HalClock::begin() {
-  _available = _sdkRtc.begin();
-  LOG_INF("CLK", _available ? "SDK RTC found" : "RTC not found");
+  uint8_t status = 0;
+  if (!x4ci2c::readReg8(x4c::kAddrPcf8563, kRegControlStatus1, status)) {
+    _available = false;
+    LOG_INF("CLK", "RTC not found");
+    return;
+  }
+  (void)x4ci2c::writeReg(x4c::kAddrPcf8563, kRegClkout, kClkoutDisabled);
+  _available = true;
+  LOG_INF("CLK", "PCF8563 RTC found");
 }
 
 bool HalClock::getTime(uint8_t& hour, uint8_t& minute) const {
-  if (!_available) return false;
+  if (!_available) {
+    return false;
+  }
 
   const unsigned long now = millis();
   if (_lastPollMs != 0 && (now - _lastPollMs) < CLOCK_POLL_MS) {
     hour = _cachedHour;
     minute = _cachedMinute;
-    return true;
+    return _hasCachedTime;
   }
 
-  Rtc::DateTime dt;
-  if (!_sdkRtc.now(dt)) {
-    if (!_hasCachedTime) return false;
+  uint8_t h = 0;
+  uint8_t m = 0;
+  if (!readUtcTime(h, m)) {
+    if (!_hasCachedTime) {
+      return false;
+    }
     _lastPollMs = now;
     hour = _cachedHour;
     minute = _cachedMinute;
     return true;
   }
-  _cachedHour = dt.hour;
-  _cachedMinute = dt.minute;
+  _cachedHour = h;
+  _cachedMinute = m;
   _lastPollMs = now;
   _hasCachedTime = true;
   hour = _cachedHour;
@@ -41,11 +84,13 @@ bool HalClock::getTime(uint8_t& hour, uint8_t& minute) const {
 bool HalClock::getLocalTime(uint8_t& hour, uint8_t& minute, uint8_t utcOffsetQuarterHoursBiased) const {
   uint8_t h = 0;
   uint8_t m = 0;
-  if (!getTime(h, m)) return false;
+  if (!getTime(h, m)) {
+    return false;
+  }
 
-  // Apply UTC offset: convert biased value to signed quarter-hours.
-  // Clamp against corrupted persisted values so display time can't drift outside [-12:00, +14:00].
-  if (utcOffsetQuarterHoursBiased > 104) utcOffsetQuarterHoursBiased = 104;
+  if (utcOffsetQuarterHoursBiased > 104) {
+    utcOffsetQuarterHoursBiased = 104;
+  }
   const int offsetQuarterHours = static_cast<int>(utcOffsetQuarterHoursBiased) - 48;
   int totalMinutes = static_cast<int>(h) * 60 + static_cast<int>(m) + offsetQuarterHours * 15;
   totalMinutes = ((totalMinutes % 1440) + 1440) % 1440;
@@ -55,15 +100,21 @@ bool HalClock::getLocalTime(uint8_t& hour, uint8_t& minute, uint8_t utcOffsetQua
 }
 
 bool HalClock::formatTime(char* buf, size_t bufSize, uint8_t utcOffsetQuarterHoursBiased, bool use12Hour) const {
-  if (bufSize < (use12Hour ? 9u : 6u)) return false;
+  if (bufSize < (use12Hour ? 9u : 6u)) {
+    return false;
+  }
   uint8_t hour24 = 0;
   uint8_t min = 0;
-  if (!getLocalTime(hour24, min, utcOffsetQuarterHoursBiased)) return false;
+  if (!getLocalTime(hour24, min, utcOffsetQuarterHoursBiased)) {
+    return false;
+  }
 
   if (use12Hour) {
     const bool pm = hour24 >= 12;
     int hour12 = hour24 % 12;
-    if (hour12 == 0) hour12 = 12;
+    if (hour12 == 0) {
+      hour12 = 12;
+    }
     snprintf(buf, bufSize, "%d:%02d %s", hour12, min, pm ? "PM" : "AM");
   } else {
     snprintf(buf, bufSize, "%02d:%02d", hour24, min);
@@ -76,21 +127,24 @@ bool HalClock::setUtc(const uint16_t year, const uint8_t month, const uint8_t da
   if (!_available || hour > 23 || minute > 59 || second > 59 || month < 1 || month > 12 || day < 1 || day > 31) {
     return false;
   }
-  Rtc::DateTime dt{};
-  dt.year = year >= 2020 ? year : 2026;
-  dt.month = month;
-  dt.day = day;
-  dt.hour = hour;
-  dt.minute = minute;
-  dt.second = second;
-  if (!_sdkRtc.set(dt)) {
+  const uint16_t clampedYear = year >= 2020 ? year : 2026;
+  const uint8_t centuryBit = clampedYear < 2000 ? 0x80u : 0x00u;
+  const uint8_t payload[7] = {
+      decToBcd(second),  // bit7=0 clears VL flag
+      decToBcd(minute),
+      decToBcd(hour),
+      decToBcd(day),
+      0,  // weekday unused
+      static_cast<uint8_t>(decToBcd(month) | centuryBit),
+      decToBcd(static_cast<uint8_t>(clampedYear % 100)),
+  };
+  if (!x4ci2c::writeRegs(x4c::kAddrPcf8563, kRegTime, payload, sizeof(payload))) {
     return false;
   }
   _lastPollMs = 0;
-  _cachedHour = dt.hour;
-  _cachedMinute = dt.minute;
+  _cachedHour = hour;
+  _cachedMinute = minute;
   _hasCachedTime = true;
-  LOG_INF("CLK", "RTC set to %04u-%02u-%02u %02u:%02u:%02u UTC", dt.year, dt.month, dt.day, dt.hour, dt.minute,
-          dt.second);
+  LOG_INF("CLK", "RTC set to %04u-%02u-%02u %02u:%02u:%02u UTC", clampedYear, month, day, hour, minute, second);
   return true;
 }

@@ -1,5 +1,6 @@
 #include "Zip.h"
 
+#include <HalTime.h>
 #include <Logging.h>
 #include <esp_heap_caps.h>
 #include <puff.h>

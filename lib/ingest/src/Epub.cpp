@@ -4,6 +4,7 @@
 #include "HtmlSax.h"
 #include "ts_picture.h"
 
+#include <HalTime.h>
 #include <Logging.h>
 #include <Utf8.h>
 

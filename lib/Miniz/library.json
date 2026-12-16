@@ -3,7 +3,7 @@
   "version": "3.1.2",
   "build": {
     "flags": [
-      "-I../../freeink-sdk/libs/book/ContentProtection/third_party/miniz",
+      "-I.",
       "-DMINIZ_NO_STDIO",
       "-DMINIZ_NO_TIME",
       "-DMINIZ_NO_ARCHIVE_APIS",

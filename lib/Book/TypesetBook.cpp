@@ -2,9 +2,10 @@
 
 #include "PicturePage.h"
 
-#include <BoardConfig.h>
+#include <HalTime.h>
 #include <Logging.h>
 #include <ScratchHeap.h>
+#include <X4cPins.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -314,8 +315,8 @@ bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void
   }
   LOG_INF("TS", "time font %lums", millis() - tFont);
 
-  layoutOpt.width = static_cast<int16_t>(BoardConfig::ACTIVE.displayHeight);
-  layoutOpt.height = static_cast<int16_t>(BoardConfig::ACTIVE.displayWidth);
+  layoutOpt.width = static_cast<int16_t>(x4c::kDisplayHeight);
+  layoutOpt.height = static_cast<int16_t>(x4c::kDisplayWidth);
   layoutOpt.em = font.emPx();
   layoutOpt.margin = static_cast<int16_t>(marginPx);
   layoutOpt.hasRuby = true;
@@ -536,7 +537,7 @@ void TypesetBook::close() {
   loadedCount = 0;
   loadedPicture = 0;
   pictureBits = nullptr;
-  ScratchHeap::reserve(BoardConfig::ACTIVE.displayWidth, BoardConfig::ACTIVE.displayHeight);
+  ScratchHeap::reserve(x4c::kDisplayWidth, x4c::kDisplayHeight);
 }
 
 bool TypesetBook::ingestTxt() {

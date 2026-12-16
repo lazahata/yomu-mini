@@ -14,9 +14,9 @@ build
 platformio.local.ini
 /managed_components
 /.dummy
-/CMakeLists.txt
 /dependencies.lock
-/sdkconfig.*
+/sdkconfig.x4c
+/sdkconfig.x4c.old
 .claude/*
 
 lib/EpdFont/fontsrc

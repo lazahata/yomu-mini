@@ -1,19 +1,20 @@
-#include <Arduino.h>
-#include <BoardConfig.h>
 #include <Gfx.h>
 #include <HalClock.h>
 #include <HalDisplay.h>
-#include <HalFrontlight.h>
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <HalSystem.h>
 #include <HalTiltSensor.h>
+#include <HalTime.h>
 #include <Logging.h>
 #include <ScratchHeap.h>
 #include <TypesetBook.h>
-#include <WiFi.h>
+#include <X4cPins.h>
 #include <builtinFonts/all.h>
+#include <esp_ota_ops.h>
+#include <esp_system.h>
+#include <esp_task_wdt.h>
 
 #include "app/MappedInput.h"
 #include "app/Power.h"
@@ -28,10 +29,6 @@
 #ifndef YOMU_VERSION
 #define YOMU_VERSION "dev"
 #endif
-
-// FreeType face open and the scan converter share this task with EPUB inflate.
-// 8 KB overflows inside FT_Open_Face. 24 KB covers that plus the SD write path.
-SET_LOOP_TASK_STACK_SIZE(24 * 1024);
 
 Gfx gfx(display);
 MappedInput mappedInput(gpio);
@@ -85,29 +82,22 @@ static void setupDisplayAndFonts() {
   gfx.setFallbackFont(&uiJpFamily);
 }
 
-void setup() {
-#ifdef ENABLE_SERIAL_LOG
-  logSerial.begin(115200);
-#if LOG_SERIAL_HAS_TX_TIMEOUT
-  logSerial.setTxTimeoutMs(1);
-#endif
-#endif
-
-  WiFi.mode(WIFI_OFF);
+static void appSetup() {
+  (void)esp_task_wdt_add(nullptr);
 
   HalSystem::begin();
   gpio.begin();
   // Scratch hole first, framebuffer second: see ScratchHeap::reserve.
   // WifiSession::end() restarts so this runs again on a clean heap.
-  ScratchHeap::reserve(BoardConfig::ACTIVE.displayWidth, BoardConfig::ACTIVE.displayHeight);
+  ScratchHeap::reserve(x4c::kDisplayWidth, x4c::kDisplayHeight);
   powerManager.begin();
   halTiltSensor.begin();
   halClock.begin();
 
   const auto wakeupReason = gpio.getWakeupReason();
-  LOG_INF("MAIN", "yomu " YOMU_VERSION " board=%s wake=%s bat=%u%% panic=%d", BoardConfig::ACTIVE.name,
-          wakeupName(wakeupReason), static_cast<unsigned>(powerManager.getBatteryPercentage()),
-          HalSystem::isRebootFromPanic() ? 1 : 0);
+  LOG_INF("MAIN", "yomu " YOMU_VERSION " board=x4c panel=%s wake=%s rst=%d bat=%u%% panic=%d",
+          x4c::displayControllerName(), wakeupName(wakeupReason), static_cast<int>(esp_reset_reason()),
+          static_cast<unsigned>(powerManager.getBatteryPercentage()), HalSystem::isRebootFromPanic() ? 1 : 0);
 
   if (!Storage.begin()) {
     LOG_ERR("MAIN", "SD init failed");
@@ -123,7 +113,6 @@ void setup() {
   settings.load();
   ReadingFont::migrate();
   wifiCredentials.load();
-  Frontlight.begin(0, 0, false);
 
   bool recoveryFirmware = false;
   switch (wakeupReason) {
@@ -159,6 +148,8 @@ void setup() {
   setupDisplayAndFonts();
   display.setInverted(settings.nightMode != 0);
   LOG_INF("MAIN", "Display up night=%u", settings.nightMode);
+  // Cancel pending OTA rollback once storage and display are confirmed healthy.
+  esp_ota_mark_app_valid_cancel_rollback();
 
   if (recoveryFirmware) {
     screenManager.goToFirmwareUpdate(true);
@@ -175,7 +166,8 @@ void setup() {
   }
 }
 
-void loop() {
+static void appLoop() {
+  feedLoopWDT();
   mappedInput.update();
   if (power::consumeWakeRelease(gpio)) {
     return;
@@ -192,4 +184,11 @@ void loop() {
   screenManager.loop();
   sdlog::poll();
   power::idleDelay();
+}
+
+extern "C" void app_main(void) {
+  appSetup();
+  for (;;) {
+    appLoop();
+  }
 }

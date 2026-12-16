@@ -20,6 +20,7 @@ bool tailHasEocd(const uint8_t* tail, uint32_t n);
 bool endsWithIgnoreCase(const char* s, size_t n, const char* ext);
 bool resolveUploadDest(const char* dir, const char* name, std::string& dest);
 void pumpNetwork();
+bool writeAll(int fd, const uint8_t* data, size_t len);
 bool deleteDirContents(const char* path);
 
 // WebServer::handleClient() sets a 5s socket timeout before parsing. A Wi-Fi

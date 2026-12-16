@@ -6,7 +6,7 @@
 #include <memory>
 #include <string>
 
-class WebServer;
+class HttpServer;
 
 // HTTP-only (no WebSocket/WebDAV) file transfer server: serves a small static
 // file manager page and a handful of JSON/file endpoints against the SD card.
@@ -25,7 +25,7 @@ class FileTransferServer {
   const std::string& hostname() const { return mdnsHostname; }
 
  private:
-  std::unique_ptr<WebServer> server;
+  std::unique_ptr<HttpServer> server;
   bool running = false;
   bool mdnsStarted = false;
   std::string mdnsHostname;
@@ -78,22 +78,10 @@ class FileTransferServer {
   void handleDelete() const;
   void handleNotFound() const;
 
-  // Raw (non-multipart) upload: registered via a custom RequestHandler so
-  // WebServer bulk-reads the body straight into our buffer instead of
-  // parsing it byte-by-byte through multipart boundary matching. Path and
-  // filename travel as request headers (X-File-Path/X-File-Name) since the
-  // query string isn't parsed for raw-body requests. Slice position travels
-  // as X-Upload-Offset and X-Upload-Total. See RawUploadHandler.
-  //
-  // Non-owning: WebServer::addHandler() takes ownership and deletes every
-  // registered handler in ~WebServer(), so this must NOT also be deleted
-  // here (that previously caused a double-free/heap corruption on stop()).
-  class RawUploadHandler;
-  RawUploadHandler* uploadHandler = nullptr;
   bool installUploadHandler();
   void handleUploadStart();
   void handleUploadChunk(const uint8_t* data, size_t len);
-  void handleUploadEnd(size_t totalBytes);
+  void handleUploadEnd(uint64_t totalBytes);
   void handleUploadAbort();
   void handleUploadCancel();
   void handleUploadStatus() const;

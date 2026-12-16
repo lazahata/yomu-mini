@@ -5,6 +5,7 @@
 #include "PicturePage.h"
 
 #include <Gfx.h>
+#include <HalTime.h>
 #include <Logging.h>
 #include <ScratchHeap.h>
 

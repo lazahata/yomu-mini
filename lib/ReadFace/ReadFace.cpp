@@ -4,6 +4,7 @@
 #include <EpdFontFamily.h>
 #include <FontAlloc.h>
 #include <Gfx.h>
+#include <HalTime.h>
 #include <Logging.h>
 #include <Utf8.h>
 #include <esp_heap_caps.h>

@@ -4,11 +4,11 @@
 // EInkDisplay monolith). 105 bytes of VS/TP/RP/frame-rate followed by the
 // voltage block (VGH, VSH1, VSH2, VSL, VCOM) and two reserved bytes.
 
-#include <Arduino.h>
+#include <cstdint>
 
 namespace freeink {
 
-inline const unsigned char lut_grayscale[] PROGMEM = {
+inline const unsigned char lut_grayscale[] = {
     // 00 black/white
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     // 01 light gray
@@ -53,7 +53,7 @@ inline const unsigned char lut_grayscale[] PROGMEM = {
 // mid-grays lighter and compress them toward B/W. Tuning order: VCOM (byte 109,
 // currently 0x30) in single steps first; if the two mid-grays still sit too
 // close to the rails, then VSH1 (byte 106).
-inline const unsigned char lut_grayscale_sticky[] PROGMEM = {
+inline const unsigned char lut_grayscale_sticky[] = {
     // 00 black/white
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     // 01 light gray
@@ -89,7 +89,7 @@ inline const unsigned char lut_grayscale_sticky[] PROGMEM = {
 // Factory 4-level grayscale LUT (X4), from OEM firmware. Used by
 // displayGrayBuffer(..., lut, factoryMode=true) for standalone wallpapers/covers.
 //   quality : 50 waveform frames, FR=0x22, VCOM=-1.2V (slower, cleaner)
-inline const unsigned char lut_factory_quality[] PROGMEM = {
+inline const unsigned char lut_factory_quality[] = {
     0x00, 0x4A, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x80, 0x62, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x88, 0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,

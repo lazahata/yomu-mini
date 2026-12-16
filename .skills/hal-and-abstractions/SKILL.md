@@ -11,8 +11,7 @@ description: "Layering and abstraction discipline for the firmware. Use when tou
   `FsFile`, or `SDCardManager` from `src/` or from `lib/Book`. The HAL
   serializes every SD access through one mutex; bypassing it races the card
   and panics FreeRTOS. `lib/SDCardManager` is the vendored place
-  those types live. `lib/EInkDisplay` is the same kind of vendor drop: patch it
-  for a panel bug, and do not edit the `freeink-sdk` submodule.
+  those types live. `lib/EInkDisplay` is the same kind of vendor drop.
 - **Display:** draw through `Gfx`. Refresh modes go through `HalDisplay`.
   `EInkDisplay` stays inside `lib/hal` and `lib/EInkDisplay`.
 - **Input in screens:** `MappedInput::Button` (`Back`, `Confirm`, `Left`,

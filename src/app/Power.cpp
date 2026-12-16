@@ -1,11 +1,11 @@
 #include "app/Power.h"
 
-#include <Arduino.h>
 #include <Gfx.h>
 #include <HalDisplay.h>
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
 #include <HalTiltSensor.h>
+#include <HalTime.h>
 #include <Logging.h>
 
 #include "app/SdLog.h"

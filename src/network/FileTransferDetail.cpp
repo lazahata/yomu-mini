@@ -1,10 +1,12 @@
 #include "network/FileTransferDetail.h"
 
-#include <Arduino.h>
 #include <HalStorage.h>
+#include <HalTime.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <lwip/sockets.h>
 
+#include <cerrno>
 #include <cstring>
 #include <vector>
 
@@ -184,6 +186,25 @@ bool resolveUploadDest(const char* dir, const char* name, std::string& dest) {
 void pumpNetwork() {
   feedLoopWDT();
   yield();
+}
+
+bool writeAll(const int fd, const uint8_t* data, const size_t len) {
+  if (fd < 0 || (!data && len > 0)) {
+    return false;
+  }
+  size_t off = 0;
+  while (off < len) {
+    const int n = send(fd, data + off, len - off, 0);
+    if (n <= 0) {
+      if (n < 0 && errno == EINTR) {
+        continue;
+      }
+      return false;
+    }
+    off += static_cast<size_t>(n);
+    pumpNetwork();
+  }
+  return true;
 }
 
 // Removes directory contents (including hidden files the file list hides), then

@@ -2,9 +2,9 @@
 
 #include "PictureDither.h"
 
+#include <HalTime.h>
 #include <Logging.h>
 
-#include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <pngle.h>
 #include <tjpgd.h>

@@ -12,7 +12,7 @@
 // previous frame in dual-buffer mode, or nullptr in single-buffer mode (the
 // controller's own RAM holds the previous frame).
 
-#include <Arduino.h>
+#include <cstdint>
 
 #include "../bus/EpdBus.h"
 

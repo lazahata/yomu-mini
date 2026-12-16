@@ -1,8 +1,11 @@
 #include "Ssd1677Driver.h"
 
-#include <BoardConfig.h>
+#include <HalTime.h>
+#include <X4cPins.h>
+#include <esp_rom_sys.h>
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 #include "../lut/Ssd1677Luts.h"
@@ -152,20 +155,14 @@ static const Ssd1677Config& ssd1677X4ProConfig() {
 
 Ssd1677Driver::Ssd1677Driver(const Ssd1677Config& cfg)
     : _cfg(cfg),
-      _w(BoardConfig::ACTIVE.displayWidth),
-      _h(BoardConfig::ACTIVE.displayHeight),
-      _wb(BoardConfig::ACTIVE.displayWidth / 8),
-      _bufferSize(static_cast<uint32_t>(BoardConfig::ACTIVE.displayWidth / 8) * BoardConfig::ACTIVE.displayHeight),
-      _mirrorX(BoardConfig::ACTIVE.orientation.mirrorX),
-#if defined(FREEINK_DISPLAY_FLIPPED) || defined(FLIPPED)
-      _mirrorY(true) {}  // FREEINK_DISPLAY_FLIPPED maps to mirrorY
-#else
-      _mirrorY(BoardConfig::ACTIVE.orientation.mirrorY) {}
-#endif
+      _w(x4c::kDisplayWidth),
+      _h(x4c::kDisplayHeight),
+      _wb(x4c::kDisplayWidthBytes),
+      _bufferSize(x4c::kDisplayBufferSize),
+      _mirrorX(false),
+      _mirrorY(false) {}
 
-uint32_t Ssd1677Driver::spiHz() const {
-  return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 40000000;
-}
+uint32_t Ssd1677Driver::spiHz() const { return x4c::kEpdSpiHz; }
 
 PanelGeometry Ssd1677Driver::geometry() const { return {_w, _h, _wb, _bufferSize}; }
 
@@ -655,19 +652,19 @@ void Ssd1677Driver::setCustomLut(EpdBus& bus, bool enabled, const unsigned char*
   // First 105 bytes: VS + TP/RP + frame rate.
   bus.cmd(CMD_WRITE_LUT);
   for (uint16_t i = 0; i < 105; i++) {
-    bus.data(pgm_read_byte(&data[i]));
+    bus.data(data[i]);
   }
 
   bus.cmd(CMD_GATE_VOLTAGE);  // VGH
-  bus.data(pgm_read_byte(&data[105]));
+  bus.data(data[105]);
 
   bus.cmd(CMD_SOURCE_VOLTAGE);  // VSH1, VSH2, VSL
-  bus.data(pgm_read_byte(&data[106]));
-  bus.data(pgm_read_byte(&data[107]));
-  bus.data(pgm_read_byte(&data[108]));
+  bus.data(data[106]);
+  bus.data(data[107]);
+  bus.data(data[108]);
 
   bus.cmd(CMD_WRITE_VCOM);  // VCOM
-  bus.data(pgm_read_byte(&data[109]));
+  bus.data(data[109]);
 
   // The border register keeps its last value across refreshes; a follow-LUT value
   // (Sticky's 0x01) would now track the loaded grayscale LUT and drive the border
@@ -705,25 +702,7 @@ static const Ssd1677Config& ssd1677ActiveConfig() { return FREEINK_SSD1677_CONFI
 // Select the per-board config from the active profile — no extra build flag, it
 // follows the -DFREEINK_DEVICE_<NAME> selection (ACTIVE.board). Boards not listed
 // use the X4/GDEQ0426T82 defaults.
-static const Ssd1677Config& ssd1677ActiveConfig() {
-  switch (BoardConfig::ACTIVE.board) {
-    case BoardConfig::Board::Sticky: return ssd1677StickyConfig();
-    // X4 Pro runs on the stock X4/GDEQ0426T82 config — same controller and panel
-    // class, confirmed painting on hardware. No custom LUT or drive voltages needed.
-    // Layers the fast-DU shortcut only when the build opts in (ssd1677X4ProConfig).
-#ifdef FREEINK_X4PRO_FAST_DU_SHORTCUT
-    case BoardConfig::Board::XteinkX4Pro: return ssd1677X4ProConfig();
-#else
-    case BoardConfig::Board::XteinkX4Pro: return ssd1677DefaultConfig();
-#endif
-    // X4 layers the fast-DU shortcut on the default only when the build has
-    // opted in (see ssd1677X4Config); stock 0xFC parity otherwise.
-#ifdef FREEINK_X4_FAST_DU_SHORTCUT
-    case BoardConfig::Board::XteinkX4: return ssd1677X4Config();
-#endif
-    default: return ssd1677DefaultConfig();
-  }
-}
+static const Ssd1677Config& ssd1677ActiveConfig() { return ssd1677DefaultConfig(); }
 #endif
 
 PanelDriver& ssd1677Driver() {

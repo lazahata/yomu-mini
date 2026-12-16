@@ -1,58 +1,17 @@
 #include "FreeInkDisplay.h"
 
-#include <BoardConfig.h>
+#include <HalTime.h>
+#include <Logging.h>
+#include <X4cPins.h>
+#include <esp_heap_caps.h>
 
-#include <cstring>
-#ifndef ARDUINO
-#include <fstream>
-#include <vector>
-#endif
-#if FREEINK_FB_PSRAM
 #include <cstdlib>
-
-#include "esp_heap_caps.h"
-#endif
+#include <cstring>
 
 #include "driver/PanelDriver.h"
-
-// Which panel drivers link is derived from the device set (-DFREEINK_DEVICE_*)
-// in BoardConfig.h, included above, which defines each FREEINK_DRIVER_* to 0/1.
-// A build links the drivers it can reach and selects among them at runtime
-// (X3 + X4 both link in the generic C3 build; setDisplayX3() picks at runtime).
-
-#if FREEINK_DRIVER_SSD1677
 #include "driver/Ssd1677Driver.h"
-#endif
-#if FREEINK_DRIVER_UC8253_X3
-#include "driver/Uc8253X3Driver.h"
-#endif
-#if FREEINK_DRIVER_UC8279
-#include "driver/Uc8279Driver.h"
-#endif
-#if FREEINK_DRIVER_UC8179
 #include "driver/Uc8179Driver.h"
-#endif
-#if FREEINK_DRIVER_UC8279_X4
 #include "driver/Uc8279X4Driver.h"
-#endif
-#if FREEINK_DRIVER_ED2208
-#include "driver/Ed2208M5Driver.h"
-#endif
-#if FREEINK_DRIVER_M5_OFFICIAL
-#include "driver/M5OfficialDriver.h"
-#endif
-#if FREEINK_DRIVER_UC8253_MURPHY
-#include "driver/Uc8253MurphyDriver.h"
-#endif
-#if FREEINK_DRIVER_LGFX_EPD
-#include "driver/LgfxEpdDriver.h"
-#endif
-#if FREEINK_DRIVER_IT8951
-#include "driver/It8951Driver.h"
-#endif
-#if FREEINK_DRIVER_PAPER_MONO
-#include "driver/PaperMonoDriver.h"
-#endif
 
 namespace freeink {
 namespace {
@@ -83,14 +42,6 @@ FreeInkDisplay::FreeInkDisplay(int8_t sclk, int8_t mosi, int8_t cs, int8_t dc, i
 
 void FreeInkDisplay::setDisplayX3() {
   _panelSel = PanelSel::X3;
-  // Swap the active profile to X3's sibling so resolution (and any board-level
-  // reads, e.g. touch mapping) come from BoardProfile, like every other device.
-  // Called before begin(), so the X3 driver singleton sees 792x528 at construction.
-  // If the boot probe already selected the UC8279 X3 sibling, keep it — both
-  // X3 profiles route through PanelSel::X3 and share their geometry.
-  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX3Uc8279) {
-    BoardConfig::selectDevice(BoardConfig::Board::XteinkX3);
-  }
   displayWidth = X3_DISPLAY_WIDTH;
   displayHeight = X3_DISPLAY_HEIGHT;
   displayWidthBytes = X3_DISPLAY_WIDTH_BYTES;
@@ -99,7 +50,6 @@ void FreeInkDisplay::setDisplayX3() {
 
 void FreeInkDisplay::setDisplayM5PaperColor() {
   _panelSel = PanelSel::M5;
-  // Landscape memory layout (panel is physically 600x400).
   displayWidth = 600;
   displayHeight = 400;
   displayWidthBytes = 600 / 8;
@@ -107,94 +57,26 @@ void FreeInkDisplay::setDisplayM5PaperColor() {
 }
 
 void FreeInkDisplay::selectDriver() {
-  // Selection is purely _panelSel + the linked FREEINK_DRIVER_* set — no device
-  // names. Multi-driver C3 builds pick X3 vs X4 via setDisplayX3(); single-driver
-  // builds (M5/Murphy/de-link/LilyGo) fall through to the one linked driver below.
-  switch (_panelSel) {
-#if FREEINK_DRIVER_M5_OFFICIAL || FREEINK_DRIVER_ED2208
-    case PanelSel::M5:
-#if FREEINK_DRIVER_M5_OFFICIAL
-      _driver = &m5OfficialDriver();  // M5 official M5GFX backend
-#else
-      _driver = &ed2208M5Driver();    // fast hand-rolled ED2208 backend
-#endif
+  switch (x4c::displayController()) {
+    case x4c::DisplayController::Uc8179:
+      _driver = &uc8179Driver();
       break;
-#endif
-#if FREEINK_DRIVER_UC8253_X3 || FREEINK_DRIVER_UC8279
-    case PanelSel::X3:
-      // Two X3 production runs share the panel selection: the original UC8253
-      // and the newer UC8279d. Which one is running was decided before begin()
-      // (XteinkDetect display probe -> selectDevice), so route on the ACTIVE
-      // profile's controller here.
-#if FREEINK_DRIVER_UC8279
-      if (BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279) {
-        _driver = &uc8279Driver();
-        break;
-      }
-#endif
-#if FREEINK_DRIVER_UC8253_X3
-      _driver = &uc8253X3Driver();
-#endif
+    case x4c::DisplayController::Uc8279:
+      _driver = &uc8279X4Driver();
       break;
-#endif
-    case PanelSel::X4:
+    case x4c::DisplayController::Ssd1677:
     default:
-#if FREEINK_DRIVER_UC8179
-      // Newer X4 / X4 Pro batches swap the SSD1677 for an UltraChip part.
-      // Which silicon a unit carries is decided before begin() by the boot-time
-      // display-bus probe (probe-only; NVS hw_calib/screenType is diagnostics),
-      // which sets ACTIVE.displayController (and, for the UC8279 800x480
-      // variant, ACTIVE.displayControllerVariant from the VER LUT_VER byte).
-      if (BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8179) {
-        _driver = &uc8179Driver();
-        break;
-      }
-#endif
-#if FREEINK_DRIVER_UC8279_X4
-      // UC8279 (800x480) — the second UltraChip variant of this panel. Distinct
-      // from the X3's UC8279d driver, which routes via PanelSel::X3 above.
-      if (BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279) {
-        _driver = &uc8279X4Driver();
-        break;
-      }
-#endif
-#if FREEINK_DRIVER_SSD1677
       _driver = &ssd1677Driver();
-#elif FREEINK_DRIVER_PAPER_MONO
-      _driver = &paperMonoDriver();
-#elif FREEINK_DRIVER_UC8253_MURPHY
-      _driver = &uc8253MurphyDriver();
-#elif FREEINK_DRIVER_M5_OFFICIAL
-      _driver = &m5OfficialDriver();
-#elif FREEINK_DRIVER_ED2208
-      _driver = &ed2208M5Driver();
-#elif FREEINK_DRIVER_UC8253_X3
-      _driver = &uc8253X3Driver();
-#elif FREEINK_DRIVER_LGFX_EPD
-      _driver = &lgfxEpdDriver();
-#elif FREEINK_DRIVER_IT8951
-      _driver = &it8951Driver();
-#endif
       break;
   }
-  // A driver chosen after setInverted() (begin(), setDisplayX3()) must still
-  // learn the standing content polarity.
   if (_driver) _driver->setBackgroundHint(_inverted);
 }
 
 void FreeInkDisplay::begin() {
   selectDriver();
 
-  // External-library drivers (e.g. M5GFX) own the SPI/display hardware; only
-  // bring up FreeInk's bus for native controller drivers.
   if (!_driver->usesExternalBus()) {
-    // Pins come from the active board profile (set by selectDriver()/setDisplayX3),
-    // not the constructor args — same source the IT8951 driver already uses, so one
-    // binary drives whichever panel is runtime-selected and per-board pins (incl.
-    // the EPD power-enable) are always correct. The ctor _pins are legacy and unused
-    // here; a consumer no longer needs to know the panel's wiring.
-    const auto& d = BoardConfig::ACTIVE.display;
-    const EpdPins pins{d.sclk, d.mosi, d.cs, d.dc, d.rst, d.busy, d.powerEnable};
+    const EpdPins pins{x4c::kEpdSclk, x4c::kEpdMosi, x4c::kEpdCs, x4c::kEpdDc, x4c::kEpdRst, x4c::kEpdBusy, -1};
     _bus.begin(pins, _driver->spiHz(), _driver->busyPolarity(), _driver->spiMiso(), _driver->coCs());
   }
 
@@ -252,7 +134,8 @@ void FreeInkDisplay::blitImage(const uint8_t* imageData, uint16_t x, uint16_t y,
       const uint32_t srcOffset = static_cast<uint32_t>(row) * imageWidthBytes;
       for (uint16_t col = 0; col < imageWidthBytes; col++) {
         if ((xByte + col) >= displayWidthBytes) break;
-        const uint8_t srcByte = fromProgmem ? pgm_read_byte(&imageData[srcOffset + col]) : imageData[srcOffset + col];
+        (void)fromProgmem;
+        const uint8_t srcByte = imageData[srcOffset + col];
         uint8_t& destByte = frameBuffer[destOffset + col];
         const bool isPartialFinalByte = col + 1 == imageWidthBytes && (w & 7) != 0;
         if (!isPartialFinalByte) {
@@ -284,8 +167,8 @@ void FreeInkDisplay::blitImage(const uint8_t* imageData, uint16_t x, uint16_t y,
     for (uint16_t col = 0; col < w; col++) {
       const uint16_t destX = x + col;
       if (destX >= displayWidth) break;
-      const uint8_t srcByte =
-          fromProgmem ? pgm_read_byte(&imageData[srcRow + (col >> 3)]) : imageData[srcRow + (col >> 3)];
+      (void)fromProgmem;
+      const uint8_t srcByte = imageData[srcRow + (col >> 3)];
       const bool white = (srcByte >> (7 - (col & 7))) & 1;  // 1 = white, 0 = black
       const uint8_t mask = static_cast<uint8_t>(0x80 >> (destX & 7));
       uint8_t& cell = frameBuffer[destRow + (destX >> 3)];
@@ -366,16 +249,10 @@ void FreeInkDisplay::syncWriteBufferFromActive() const {
 }
 
 uint8_t* FreeInkDisplay::allocFrameBufferStorage() const {
-  // MEMFIX-PORT: runtime-sized framebuffer (~4-5 KB on X4); portable SDK change
-  // Sized to the RUNTIME panel, not MAX_BUFFER_SIZE: the dual-panel C3 binary
-  // otherwise pays the largest panel's size on every board (X4 measured a
-  // 53.2 KB block for its 48.0 KB framebuffer — 5.2 KB of dead slack in the
-  // heap map). Panel selection (setDisplayX3) precedes begin(), and every
-  // caller runs after geometry is seeded, so bufferSize is final here.
-#if FREEINK_FB_PSRAM
-  uint8_t* buf = static_cast<uint8_t*>(heap_caps_malloc(bufferSize, MALLOC_CAP_SPIRAM));
+  // Keep the 1-bit framebuffer in internal DRAM (48 KB) so bit-level Gfx
+  // painting never pays PSRAM cache-miss latency.
+  uint8_t* buf = static_cast<uint8_t*>(heap_caps_malloc(bufferSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
   if (buf) return buf;
-#endif
   return static_cast<uint8_t*>(malloc(bufferSize));
 }
 
@@ -567,7 +444,7 @@ bool FreeInkDisplay::refreshBusy() {
 
 void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
-  Serial.printf("[EPD] displayBuffer mode=%d off=%d\n", (int)mode, (int)turnOffScreen);
+  LOG_DBG("EPD", "displayBuffer mode=%d off=%d", (int)mode, (int)turnOffScreen);
 #endif
   syncPendingAsync();
   if (_inversionDirty && mode == FAST_REFRESH) {
@@ -752,7 +629,7 @@ void FreeInkDisplay::displayBufferAsyncNoShadow(RefreshMode mode) {
 
 void FreeInkDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen) {
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
-  Serial.printf("[EPD] displayWindow %u,%u %ux%u\n", x, y, w, h);
+  LOG_DBG("EPD", "displayWindow %u,%u %ux%u", x, y, w, h);
 #endif
   if (_inverted || _inversionDirty) {
     // A window diff would need an inverted controller baseline for just the
@@ -772,7 +649,7 @@ void FreeInkDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t 
 
 void FreeInkDisplay::displayGrayBuffer(bool turnOffScreen, const unsigned char* lut, bool factoryMode) {
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
-  Serial.printf("[EPD] displayGrayBuffer\n");
+  LOG_DBG("EPD", "displayGrayBuffer");
 #endif
   // Inverted mode deliberately renders a crisp BW page. Writing normal
   // grayscale planes afterward would partially undo the output inversion.
@@ -981,37 +858,6 @@ void FreeInkDisplay::deepSleep() {
 // Desktop/test helper
 // ============================================================================
 
-void FreeInkDisplay::saveFrameBufferAsPBM(const char* filename) {
-#ifndef ARDUINO
-  const uint8_t* buffer = getFrameBuffer();
-  std::ofstream file(filename, std::ios::binary);
-  if (!file) return;
-
-  // Rotate 90 degrees counterclockwise: 800x480 landscape -> 480x800 portrait.
-  const int W = DISPLAY_WIDTH;
-  const int H = DISPLAY_HEIGHT;
-  const int WB = W / 8;
-
-  file << "P4\n" << H << " " << W << "\n";
-  std::vector<uint8_t> rotated((H / 8) * W, 0);
-  for (int outY = 0; outY < W; outY++) {
-    for (int outX = 0; outX < H; outX++) {
-      const int inX = outY;
-      const int inY = H - 1 - outX;
-      const int inByte = inY * WB + (inX / 8);
-      const int inBit = 7 - (inX % 8);
-      const bool isWhite = (buffer[inByte] >> inBit) & 1;
-      if (!isWhite) {
-        const int outByte = outY * (H / 8) + (outX / 8);
-        const int outBit = 7 - (outX % 8);
-        rotated[outByte] |= (1 << outBit);
-      }
-    }
-  }
-  file.write(reinterpret_cast<const char*>(rotated.data()), rotated.size());
-#else
-  (void)filename;
-#endif
-}
+void FreeInkDisplay::saveFrameBufferAsPBM(const char* filename) { (void)filename; }
 
 }  // namespace freeink

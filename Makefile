@@ -13,9 +13,9 @@ COMMON_INC := \
 	-Ilib/typeset/src \
 	-Ilib/ReadFace \
 	-Ilib/Utf8 \
-	-Ifreeink-sdk/libs/book/FreeInkBook/third_party/tjpgd \
-	-Ifreeink-sdk/libs/book/FreeInkBook/third_party/pngle \
-	-Ifreeink-sdk/libs/book/ContentProtection/third_party/miniz
+	-Ilib/ingest/third_party/tjpgd \
+	-Ilib/ingest/third_party/pngle \
+	-Ilib/Miniz
 
 CXXFLAGS ?= -std=gnu++20 -O2 -Wall -Wextra -Werror \
 	-Wno-unused-parameter -Wno-unused-variable -Wno-sign-compare -Wno-unused-but-set-variable \
@@ -42,7 +42,7 @@ INGEST_CS := \
 	lib/ingest/src/puff.c \
 	lib/ingest/src/dec_tjpgd.c \
 	lib/ingest/src/dec_pngle.c \
-	lib/Miniz/miniz_impl.c
+	lib/Miniz/miniz.c
 
 TYPESET_CPPS := \
 	lib/typeset/src/Kinsoku.cpp \

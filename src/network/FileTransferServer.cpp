@@ -1,14 +1,14 @@
 #include "network/FileTransferServer.h"
 
-#include <Arduino.h>
-#include <ESPmDNS.h>
 #include <HalClock.h>
 #include <HalGPIO.h>
 #include <HalStorage.h>
+#include <HalTime.h>
 #include <Logging.h>
 #include <Memory.h>
-#include <WebServer.h>
-#include <WiFi.h>
+#include <esp_heap_caps.h>
+#include <esp_system.h>
+#include <mdns.h>
 
 #include <cstdio>
 #include <cstring>
@@ -18,6 +18,8 @@
 #include "app/SdLog.h"
 #include "app/Settings.h"
 #include "network/FileTransferDetail.h"
+#include "network/HttpServer.h"
+#include "network/WifiManager.h"
 #include "network/html/FileManagerPage.generated.h"
 
 #ifndef YOMU_VERSION
@@ -28,14 +30,12 @@ FileTransferServer::FileTransferServer() = default;
 FileTransferServer::~FileTransferServer() { stop(); }
 
 bool FileTransferServer::begin() {
-  server = makeUniqueNoThrow<WebServer>(80);
+  server = makeUniqueNoThrow<HttpServer>(80);
   if (!server) {
-    LOG_ERR("XFER", "OOM: WebServer");
+    LOG_ERR("XFER", "OOM: HttpServer");
     return false;
   }
 
-  // Query-string args aren't parsed for raw-body requests; path/name travel
-  // as headers. Body size is WebServer::clientContentLength().
   static const char* kCollectedHeaders[] = {"X-File-Path", "X-File-Name", "X-Upload-Offset", "X-Upload-Total",
                                             "X-Chunk-Crc", "X-Upload-Crc"};
   server->collectHeaders(kCollectedHeaders, 6);
@@ -44,40 +44,45 @@ bool FileTransferServer::begin() {
     return false;
   }
 
-  server->on("/", HTTP_GET, [this]() { handleRoot(); });
-  server->on("/api/status", HTTP_GET, [this]() { handleStatus(); });
-  server->on("/api/time", HTTP_POST, [this]() { handleTime(); });
-  server->on("/api/timezone", HTTP_POST, [this]() { handleTimezone(); });
-  server->on("/api/files", HTTP_GET, [this]() { handleFileList(); });
-  server->on("/api/fonts", HTTP_GET, [this]() { handleFonts(); });
-  server->on("/api/fonts/select", HTTP_POST, [this]() { handleFontSelect(); });
-  server->on("/api/fonts/delete", HTTP_POST, [this]() { handleFontDelete(); });
-  server->on("/download", HTTP_GET, [this]() { handleDownload(); });
-  server->on("/upload/status", HTTP_GET, [this]() { handleUploadStatus(); });
-  server->on("/upload/cancel", HTTP_POST, [this]() { handleUploadCancel(); });
-  server->on("/mkdir", HTTP_POST, [this]() { handleMkdir(); });
-  server->on("/rename", HTTP_POST, [this]() { handleRename(); });
-  server->on("/move", HTTP_POST, [this]() { handleMove(); });
-  server->on("/delete", HTTP_POST, [this]() { handleDelete(); });
+  server->on("/", HttpMethod::Get, [this]() { handleRoot(); });
+  server->on("/api/status", HttpMethod::Get, [this]() { handleStatus(); });
+  server->on("/api/time", HttpMethod::Post, [this]() { handleTime(); });
+  server->on("/api/timezone", HttpMethod::Post, [this]() { handleTimezone(); });
+  server->on("/api/files", HttpMethod::Get, [this]() { handleFileList(); });
+  server->on("/api/fonts", HttpMethod::Get, [this]() { handleFonts(); });
+  server->on("/api/fonts/select", HttpMethod::Post, [this]() { handleFontSelect(); });
+  server->on("/api/fonts/delete", HttpMethod::Post, [this]() { handleFontDelete(); });
+  server->on("/download", HttpMethod::Get, [this]() { handleDownload(); });
+  server->on("/upload/status", HttpMethod::Get, [this]() { handleUploadStatus(); });
+  server->on("/upload/cancel", HttpMethod::Post, [this]() { handleUploadCancel(); });
+  server->on("/mkdir", HttpMethod::Post, [this]() { handleMkdir(); });
+  server->on("/rename", HttpMethod::Post, [this]() { handleRename(); });
+  server->on("/move", HttpMethod::Post, [this]() { handleMove(); });
+  server->on("/delete", HttpMethod::Post, [this]() { handleDelete(); });
   server->onNotFound([this]() { handleNotFound(); });
 
-  server->begin();
+  if (!server->begin()) {
+    server.reset();
+    return false;
+  }
   running = true;
 
   upload.writeBuffer = makeUniqueNoThrow<uint8_t[]>(UploadState::kWriteBufferSize);
   upload.writeBufferPos = 0;
 
   mdnsHostname = "x4c";
-  mdnsStarted = MDNS.begin(mdnsHostname.c_str());
+  mdnsStarted = (mdns_init() == ESP_OK && mdns_hostname_set(mdnsHostname.c_str()) == ESP_OK &&
+                 mdns_service_add(nullptr, "_http", "_tcp", 80, nullptr, 0) == ESP_OK);
+  const unsigned freeHeap = static_cast<unsigned>(esp_get_free_heap_size());
+  const unsigned maxAlloc = static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
   if (mdnsStarted) {
-    MDNS.addService("http", "tcp", 80);
-    LOG_INF("XFER", "Server started on port 80, mdns=%s.local freeHeap=%u maxAlloc=%u", mdnsHostname.c_str(),
-            static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
+    LOG_INF("XFER", "Server started on port 80, mdns=%s.local freeHeap=%u maxAlloc=%u", mdnsHostname.c_str(), freeHeap,
+            maxAlloc);
   } else {
+    mdns_free();
     LOG_ERR("XFER", "mDNS failed to start");
     mdnsHostname.clear();
-    LOG_INF("XFER", "Server started on port 80, freeHeap=%u maxAlloc=%u", static_cast<unsigned>(ESP.getFreeHeap()),
-            static_cast<unsigned>(ESP.getMaxAllocHeap()));
+    LOG_INF("XFER", "Server started on port 80, freeHeap=%u maxAlloc=%u", freeHeap, maxAlloc);
   }
   return true;
 }
@@ -87,23 +92,20 @@ void FileTransferServer::stop() {
   sdlog::setDeferred(false);
   sdlog::flush();
   if (mdnsStarted) {
-    MDNS.end();
+    mdns_free();
     mdnsStarted = false;
     mdnsHostname.clear();
   }
   if (server) {
-    // ~WebServer() deletes every handler registered via addHandler(),
-    // including uploadHandler, so just drop our (non-owning) pointer.
     server->stop();
     server.reset();
   }
-  uploadHandler = nullptr;
   running = false;
   LOG_INF("XFER", "Server stopped");
 }
 
 void FileTransferServer::handleClient() {
-  if (server && WiFi.status() == WL_CONNECTED) {
+  if (server && wifiManager.isConnected()) {
     server->handleClient();
   }
 }
@@ -111,17 +113,18 @@ void FileTransferServer::handleClient() {
 void FileTransferServer::handleRoot() const {
   server->sendHeader("Content-Encoding", "gzip");
   server->sendHeader("Cache-Control", "no-store");
-  server->send_P(200, "text/html; charset=utf-8", reinterpret_cast<const char*>(kFileManagerPageGz),
-                 kFileManagerPageGzLen);
+  server->sendBytes(200, "text/html; charset=utf-8", kFileManagerPageGz, kFileManagerPageGzLen);
 }
 
 void FileTransferServer::handleStatus() const {
+  const std::string ip = wifiManager.localIP();
+  const std::string ssid = wifiManager.ssid();
   char json[320];
   snprintf(json, sizeof(json),
            "{\"version\":\"" YOMU_VERSION
            "\",\"ip\":\"%s\",\"ssid\":\"%s\",\"freeHeap\":%lu,\"uptime\":%lu,\"utcOffsetQ\":%u,"
            "\"tzManual\":%s,\"rtc\":%s}",
-           WiFi.localIP().toString().c_str(), WiFi.SSID().c_str(), static_cast<unsigned long>(ESP.getFreeHeap()),
+           ip.c_str(), ssid.c_str(), static_cast<unsigned long>(esp_get_free_heap_size()),
            static_cast<unsigned long>(millis() / 1000), settings.clockUtcOffsetQ,
            settings.clockHasBeenSynced == Settings::kClockTzManual ? "true" : "false",
            halClock.isAvailable() ? "true" : "false");
@@ -287,9 +290,9 @@ void FileTransferServer::handleDownload() const {
   header += xfer::basenameOf(path.c_str());
   header += '"';
   server->sendHeader("Content-Disposition", header.c_str());
-  server->setContentLength(file.fileSize());
-  server->send(200, "application/octet-stream", "");
-  server->client().setNoDelay(true);
+  if (!server->beginStream(200, "application/octet-stream", file.fileSize64())) {
+    return;
+  }
 
   constexpr size_t kChunkSize = 16384;
   auto buffer = makeUniqueNoThrow<uint8_t[]>(kChunkSize);
@@ -299,10 +302,9 @@ void FileTransferServer::handleDownload() const {
   }
   int n;
   while ((n = file.read(buffer.get(), kChunkSize)) > 0) {
-    if (!server->client().connected()) {
+    if (!server->writeRaw(buffer.get(), static_cast<size_t>(n))) {
       break;
     }
-    server->client().write(buffer.get(), static_cast<size_t>(n));
     xfer::pumpNetwork();
   }
 }

@@ -24,7 +24,7 @@ directly into the `Gfx` framebuffer.
 Ask in order; stop at the first yes.
 
 1. **Stack?** Local, bounded, under ~256 bytes total: plain array/struct. No
-   heap, no fragmentation. Keep frames lean; the loop task stack is 24 KB
+   heap, no fragmentation. Keep frames lean; the main task stack is 24 KB
    because FreeType face open and EPUB inflate share it.
 2. **Compile-time constant?** `static constexpr` lives in flash, costs zero DRAM.
 3. **Allocated once and reused for a screen's lifetime?** Allocate in
@@ -47,7 +47,7 @@ Bare `new` / `new[]` is never correct here: under `-fno-exceptions` it calls
   a long book.
 - No repeated `new`/`delete` or growing containers inside a loop or render path.
   Hoist the allocation out of the loop.
-- `std::string` / Arduino `String`: acceptable on cold paths (file I/O, the
+- `std::string`: acceptable on cold paths (file I/O, the
   file-transfer request, one-shot setup). Banned on hot/render paths. Build
   text with a stack `char[]` + `snprintf`; if a `std::string` is unavoidable,
   `reserve` it first.

@@ -1,80 +1,48 @@
 #pragma once
 
-#include <Arduino.h>
-#include <InputManager.h>
+#include <cstdint>
 
 class HalGPIO {
-#if CROSSPOINT_EMULATED == 0
-  InputManager inputMgr;
-#endif
-
+  uint8_t _currentState = 0;
+  uint8_t _lastState = 0;
+  uint8_t _pressedEvents = 0;
+  uint8_t _releasedEvents = 0;
+  unsigned long _lastDebounceMs = 0;
+  unsigned long _pressStartMs = 0;
+  unsigned long _pressFinishMs = 0;
+  unsigned long _powerPressStartMs = 0;
+  unsigned long _powerPressFinishMs = 0;
   bool lastUsbConnected = false;
   bool usbStateChanged = false;
+
+  uint8_t readRawState() const;
 
  public:
   HalGPIO() = default;
 
   // X4 Classic maps side-left to Up (previous) and side-right to Down (next),
-  // plus the four bottom keys. Paging treats Up/Left as back and Down/Right
-  // as forward, so this stays false. The X3 "both edges go forward" quirk
-  // does not apply.
+  // plus the four bottom keys.
   bool hasEdgeSideButtons() const { return false; }
 
-  // Buttons. Display SPI and the SDMMC card come up in their own drivers.
+  // Latches GPIO1 peripheral rail, probes display controller, configures buttons & STAT.
   void begin();
 
-  // Button input methods
   void update();
-  bool isPressed(uint8_t buttonIndex) const;
-  bool wasPressed(uint8_t buttonIndex) const;
-  bool wasAnyPressed() const;
-  bool wasReleased(uint8_t buttonIndex) const;
-  bool wasAnyReleased() const;
+  bool isPressed(uint8_t buttonIndex) const { return (_currentState & (1u << buttonIndex)) != 0; }
+  bool wasPressed(uint8_t buttonIndex) const { return (_pressedEvents & (1u << buttonIndex)) != 0; }
+  bool wasAnyPressed() const { return _pressedEvents != 0; }
+  bool wasReleased(uint8_t buttonIndex) const { return (_releasedEvents & (1u << buttonIndex)) != 0; }
+  bool wasAnyReleased() const { return _releasedEvents != 0; }
   unsigned long getHeldTime() const;
   unsigned long getPowerButtonHeldTime() const;
-  bool hasTouch() const;
-  // Capacitive Home key reported by the touch controller (X4 Pro). The tap
-  // event fires on release and excludes a long hold.
-  bool hasHomeKey() const;
-  bool wasHomeKeyTapped() const;
-  bool wasHomeKeyLongPressed() const;
-  bool wasTouchTap(float& nx, float& ny) const;
-  bool wasTouchDown(float& nx, float& ny) const;
-  // Raw release edge, reported even when the contact was not a tap (swipe end,
-  // drag-off). Snapshot builders forward it so interaction routing can clear
-  // pressed state.
-  bool wasTouchReleased() const;
-  bool isTouchTapCandidate(float& nx, float& ny, unsigned long& heldMs) const;
-  bool isTouchHeldAt(float& nx, float& ny) const;
-  // One-shot long-press, fired by the SDK classifier while the finger is still
-  // down (stationary contact held past its threshold). Position = touch-down
-  // point. Callers that act on it should suppressTouchContact() so the lift
-  // cannot also tap.
-  bool wasTouchLongPress(float& nx, float& ny) const;
-  // Ignore the remainder of the current contact (its continued hold and its
-  // release edge). Self-clears once the contact ends.
-  void suppressTouchContact();
-  unsigned long lastTouchHeldMs() const;
-  bool wasSwipe(float& nxStart, float& nyStart, float& nxEnd, float& nyEnd) const;
-  bool wasTouchActivity() const;
-  void setSharedConfirmPowerShortPressEmitsPower(bool enabled);
 
-  // Verify power button was held long enough after wakeup.
-  // Returns true if verification succeeded, false if device should return to sleep.
-  // Should only be called when wakeup reason is PowerButton.
   bool verifyPowerButtonWakeup(uint16_t requiredDurationMs, bool shortPressAllowed);
-
-  // Check if USB is connected
   bool isUsbConnected() const;
-
-  // Returns true once per edge (plug or unplug) since the last update()
-  bool wasUsbStateChanged() const;
+  bool wasUsbStateChanged() const { return usbStateChanged; }
 
   enum class WakeupReason { PowerButton, AfterFlash, AfterUSBPower, Other };
-
   WakeupReason getWakeupReason() const;
 
-  // Button indices
   static constexpr uint8_t BTN_BACK = 0;
   static constexpr uint8_t BTN_CONFIRM = 1;
   static constexpr uint8_t BTN_LEFT = 2;

@@ -14,7 +14,7 @@ src/update/           SD firmware image verification + OTA flashing
 src/network/          Wi-Fi, resumable CRC-verified file transfer, browser clock sync
 src/screens/          home, browser, reader, chapters, settings, fonts, update
 src/platform/         chip workarounds
-lib/hal               hardware wrappers (still CrossPoint-shaped)
+lib/hal               X4 Classic ESP-IDF hardware drivers (GPIO buttons, CW2017, PCF8563, QMI8658, deep sleep)
 lib/Gfx               portrait framebuffer + UI text
 lib/ingest            EPUB, MOBI/AZW3, text → Atom IR + 1-bit picture sidecar
 lib/typeset           Kinsoku and page layout (Atom IR → GlyphRuns)
@@ -22,9 +22,8 @@ lib/Book              book session, SD page index, and 1-bit paint
 lib/BookFace          reading face used by books and lists
 lib/ReadFace          TrueType glyphs cached as 1-bit em boxes + TTC collection support
 lib/EpdFont           Ubuntu UI fonts + jp_12 fallback
+lib/FreeInkFont       vendored TrueType/FreeType rasterizer
 test/                 native host tests (`make test`) with POSIX HAL shims
-reference/            CrossPoint submodule (lookup only)
-freeink-sdk/          display and board support
 ```
 
 Settings, fonts, and per-book progress live in `/.yomu` on the SD card. A card that still has `/.crossjp` is renamed to `/.yomu` on boot.
@@ -35,13 +34,13 @@ Firmware update from SD (same idea as CrossPoint):
 - Settings → **Update firmware** → pick a `.bin` → confirm.
 - Recovery picker: hold **Down + Power** at wake (side-right + power). Side-left is GPIO0, a boot strap. Back returns to home.
 
-Reading needs a TrueType file. Put a `.ttf`, `.otf`, or `.ttc` in `/.yomu/fonts/` and select it. There is no built-in reading face. The FreeType build in `freeink-sdk` has no CFF driver, so a CFF OpenType such as Hiragino Mincho will not open. Use a TrueType or TrueType-collection face. Individual TrueType faces inside a `.ttc` can be chosen in Settings → Fonts. If a separate font file containing `gothic` or `sans` in its name is present in `/.yomu/fonts/`, it is automatically used for CSS sans/gothic runs. Horizontal Latin uses the full em cell. Vertical punctuation uses the face's vertical metrics when it has them.
+Reading needs a TrueType file. Put a `.ttf`, `.otf`, or `.ttc` in `/.yomu/fonts/` and select it. There is no built-in reading face. The FreeType build in `lib/FreeInkFont` has no CFF driver, so a CFF OpenType such as Hiragino Mincho will not open. Use a TrueType or TrueType-collection face. Individual TrueType faces inside a `.ttc` can be chosen in Settings → Fonts. If a separate font file containing `gothic` or `sans` in its name is present in `/.yomu/fonts/`, it is automatically used for CSS sans/gothic runs. Horizontal Latin uses the full em cell. Vertical punctuation uses the face's vertical metrics when it has them.
 
 The stock Xteink updater is gone once this firmware is installed.
 
 ## Build
 
-One env, `x4c`: ESP32-S3, 16 MB flash, 8 MB octal PSRAM, 1-bit SDMMC.
+One env, `x4c`: ESP-IDF 5.5 on ESP32-S3, 16 MB flash, 8 MB octal PSRAM, 1-bit SDMMC.
 
 ```bash
 make test            # native host tests (ingest, typeset, TTC)
@@ -62,9 +61,3 @@ git push origin v0.1.0
 GitHub Actions builds `yomu-x4c.bin` and attaches it to a GitHub Release for that tag.
 
 Optional `platformio.local.ini` for a local upload port (gitignored).
-
-`reference/` is the CrossPoint Reader tree. Do not build it as this product.
-
-```bash
-git submodule update --init --recursive
-```

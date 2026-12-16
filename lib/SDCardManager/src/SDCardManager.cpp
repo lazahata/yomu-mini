@@ -1,269 +1,58 @@
 #include "SDCardManager.h"
 
-#include <BoardConfig.h>
-#include <driver/gpio.h>
-#include <SPI.h>
+#include <HalTime.h>
+#include <Logging.h>
+
+#include <algorithm>
 #include <new>
 
-#include "SdmmcBlockDevice.h"  // no-op unless FREEINK_SD_SDMMC
+#include "SdmmcBlockDevice.h"
 
-#if FREEINK_DEVICE_PAPERMONO
-#include <PaperMonoBoard.h>
-#endif
-
-namespace {
-
-// Profile spiHz 0 means the SdFat default, 40 MHz. On the X3 the card shares
-// the panel SPI, and 40 MHz rejects multi-block writes partway through a large
-// file. The panel is rated at 20 MHz. Applied here so BoardConfig in the
-// submodule stays unmodified: selectDevice() recopies that profile and would
-// wipe a one-time write to ACTIVE.sd.spiHz (display begin does that after SD
-// mount, and recoverCard reads the clock again).
-uint32_t sdSpiHz() {
-  if (BoardConfig::ACTIVE.sd.spiHz != 0) {
-    return BoardConfig::ACTIVE.sd.spiHz;
-  }
-  const auto board = BoardConfig::ACTIVE.board;
-  if (board == BoardConfig::Board::XteinkX3 || board == BoardConfig::Board::XteinkX3Uc8279) {
-    return 20000000;
-  }
-  return 40000000;
-}
-
-}  // namespace
+// SdFat requires these symbols when built with ENABLE_ARDUINO_FEATURES=0 even
+// when only FsVolume + FsBlockDeviceInterface is used.
+void sdCsInit(const SdCsPin_t /*pin*/) {}
+void sdCsWrite(const SdCsPin_t /*pin*/, const bool /*level*/) {}
 
 SDCardManager SDCardManager::instance;
-
-#if FREEINK_SD_SDMMC
-SDCardManager::SDCardManager() {}
 
 bool SDCardManager::begin() {
   if (initialized) return true;
 
-  // Native SDMMC: SdFat can't drive SDIO, so mount a plain FsVolume on the esp-idf
-  // SDMMC block device. FsFile from this volume is the same type the SPI path
-  // returns, so the public API and consumers are unchanged.
-  if (_powerHook) _powerHook();  // board brings up its SD rail (e.g. PMIC) if needed
-#if FREEINK_DEVICE_PAPERMONO
-  // Paper Mono's TF rail is switched by the IOE1 expander (PYB_TF_EN), not an
-  // ESP GPIO, and the boot bring-up leaves it LOW. Direct call rather than the
-  // weak-ref consumer hook, same as EpdBus's Paper Mono path.
-  freeink::papermono::setSdPower(true);
-#endif
-  // The SD power-enable (sd.powerEnable) is driven by SdmmcBlockDevice itself, which
-  // reproduces the OEM's timed HIGH->LOW power-cycle around each mount attempt — do
-  // NOT assert it here (holding it HIGH going in breaks that reset sequence).
   if (_dev) {
-    // detachFilesystemForRawAccess() intentionally keeps the host and card
-    // alive for USB-MSC. Tear that session down before mounting the volume
-    // again, otherwise sdmmc_host_init() rejects the second initialization.
     _dev->end();
   } else {
     _dev = new (std::nothrow) freeink::SdmmcBlockDevice();
     if (!_dev) {
-      if (Serial) Serial.printf("[%lu] [SD] SDMMC block-device allocation failed\n", millis());
+      LOG_ERR("SD", "SDMMC block-device allocation failed");
       return false;
     }
   }
-  if (!_dev->begin(BoardConfig::ACTIVE.sdmmc)) {
-    if (Serial) Serial.printf("[%lu] [SD] SDMMC init failed\n", millis());
+  if (!_dev->begin()) {
+    LOG_ERR("SD", "SDMMC init failed");
     initialized = false;
     cachedTotalBytes = 0;
     cachedUsedBytesValid = false;
     return false;
   }
   if (!_vol.begin(_dev)) {
-    if (Serial) Serial.printf("[%lu] [SD] SDMMC volume mount failed\n", millis());
+    LOG_ERR("SD", "SDMMC volume mount failed");
     initialized = false;
     cachedTotalBytes = 0;
     cachedUsedBytesValid = false;
     return false;
   }
-  if (Serial) Serial.printf("[%lu] [SD] SDMMC card mounted\n", millis());
+  LOG_INF("SD", "SDMMC card mounted");
   initialized = true;
-  cachedTotalBytes = static_cast<uint64_t>(vol().clusterCount()) * vol().bytesPerCluster();
+  cachedTotalBytes = static_cast<uint64_t>(_vol.clusterCount()) * _vol.bytesPerCluster();
   cachedUsedBytesValid = false;
-  return initialized;
-}
-
-FsBlockDeviceInterface* SDCardManager::detachFilesystemForRawAccess() {
-  if (!initialized || !_dev) return nullptr;
-  _vol.end();
-  initialized = false;
-  cachedTotalBytes = 0;
-  cachedUsedBytes = 0;
-  cachedUsedBytesValid = false;
-  return _dev;
-}
-#else
-SDCardManager::SDCardManager() : sd() {}
-
-bool SDCardManager::begin() {
-  // Profiles whose SD CS is not yet known leave it unassigned so the card stays
-  // dormant — bail out before any pin is touched, or SdFat drives "pin 255" and
-  // floods the log. (Native-SDMMC boards like the X4 Pro take the #if branch above.)
-  if (BoardConfig::ACTIVE.sd.cs < 0) {
-    if (Serial) Serial.printf("[%lu] [SD] SD disabled: CS unassigned in the %s profile\n", millis(), BoardConfig::ACTIVE.name);
-    initialized = false;
-    cachedTotalBytes = 0;
-    cachedUsedBytesValid = false;
-    return false;
-  }
-
-  // Pins/clock come from the runtime-active profile (board-overridable via
-  // BoardConfig::ACTIVE.sd.spiHz; 0 = default). Read after device selection.
-  const uint8_t SD_CS = BoardConfig::ACTIVE.sd.cs;
-  const int8_t SD_SCLK = BoardConfig::ACTIVE.sd.sclk >= 0 ? BoardConfig::ACTIVE.sd.sclk
-                                                          : (BoardConfig::ACTIVE.sd.separateSpi ? -1
-                                                                                                : BoardConfig::ACTIVE.display.sclk);
-  const int8_t SD_MOSI = BoardConfig::ACTIVE.sd.mosi >= 0 ? BoardConfig::ACTIVE.sd.mosi
-                                                          : (BoardConfig::ACTIVE.sd.separateSpi ? -1
-                                                                                                : BoardConfig::ACTIVE.display.mosi);
-  const int8_t SD_MISO = BoardConfig::ACTIVE.sd.miso;
-  const uint32_t SPI_FQ = sdSpiHz();
-
-  if (_powerHook) _powerHook();  // board brings up its SD rail (e.g. PMIC) if needed
-
-  // Boards that gate the SD rail with a plain GPIO (e.g. Sticky's SD_PWR_EN on
-  // GPIO10) must power it before probing. Active-high enable + a brief settle.
-  // No-op when unassigned, and complements _powerHook for PMIC-gated boards.
-  // gpio_hold_dis first: the sleep path holds this pin LOW and the hold survives
-  // the deep-sleep wake reset; the HIGH write is a no-op until it is released.
-  if (BoardConfig::ACTIVE.sd.powerEnable >= 0) {
-    gpio_hold_dis(static_cast<gpio_num_t>(BoardConfig::ACTIVE.sd.powerEnable));
-    pinMode(BoardConfig::ACTIVE.sd.powerEnable, OUTPUT);
-    // ON level: HIGH for active-high enables, LOW for active-low ones.
-    digitalWrite(BoardConfig::ACTIVE.sd.powerEnable, BoardConfig::ACTIVE.sd.powerActiveHigh ? HIGH : LOW);
-    delay(10);
-  }
-
-  // Shared SPI bus: when the display controller sits on the same SCLK as the SD
-  // card (e.g. M5Paper's IT8951 on 14/12/13), deselect it (CS high) before
-  // probing the card. SD init runs before the display driver's begin(), so a
-  // powered, never-deselected panel can drive the shared MISO and break
-  // detection. Harmless when the display is on a separate bus or has no CS pin.
-  if (BoardConfig::ACTIVE.display.cs >= 0 && BoardConfig::ACTIVE.display.sclk == SD_SCLK) {
-    pinMode(BoardConfig::ACTIVE.display.cs, OUTPUT);
-    digitalWrite(BoardConfig::ACTIVE.display.cs, HIGH);
-  }
-
-  if (SD_SCLK >= 0 && SD_MOSI >= 0 && SD_MISO >= 0) {
-    SPI.begin(SD_SCLK, SD_MISO, SD_MOSI, SD_CS);
-  }
-
-  if (!sd.begin(SD_CS, SPI_FQ)) {
-    if (Serial)
-      Serial.printf("[%lu] [SD] SD card not detected (err=0x%02X data=0x%02X cs=%d sclk=%d miso=%d mosi=%d clk=%luHz)\n",
-                    millis(), sd.sdErrorCode(), sd.sdErrorData(), SD_CS, SD_SCLK,
-                    SD_MISO, SD_MOSI, (unsigned long)SPI_FQ);
-    initialized = false;
-    cachedTotalBytes = 0;
-    cachedUsedBytesValid = false;
-  } else {
-    if (Serial) Serial.printf("[%lu] [SD] SD card detected\n", millis());
-    initialized = true;
-    cachedTotalBytes = static_cast<uint64_t>(vol().clusterCount()) * vol().bytesPerCluster();
-    cachedUsedBytesValid = false;
-  }
-
-  return initialized;
-}
-#endif
-
-bool SDCardManager::ready() const {
-  return initialized;
-}
-
-std::vector<String> SDCardManager::listFiles(const char* path, const int maxFiles) {
-  std::vector<String> ret;
-  if (!initialized) {
-    if (Serial) Serial.printf("[%lu] [SD] not initialized, returning empty list\n", millis());
-    return ret;
-  }
-
-  auto root = vol().open(path);
-  if (!root) {
-    if (Serial) Serial.printf("[%lu] [SD] Failed to open directory\n", millis());
-    return ret;
-  }
-  if (!root.isDirectory()) {
-    if (Serial) Serial.printf("[%lu] [SD] Path is not a directory\n", millis());
-    root.close();
-    return ret;
-  }
-
-  int count = 0;
-  char name[128];
-  for (auto f = root.openNextFile(); f && count < maxFiles; f = root.openNextFile()) {
-    if (f.isDirectory()) {
-      f.close();
-      continue;
-    }
-    f.getName(name, sizeof(name));
-    ret.emplace_back(name);
-    f.close();
-    count++;
-  }
-  root.close();
-  return ret;
-}
-
-String SDCardManager::readFile(const char* path) {
-  if (!initialized) {
-    if (Serial) Serial.printf("[%lu] [SD] not initialized; cannot read file\n", millis());
-    return {""};
-  }
-
-  FsFile f;
-  if (!openFileForRead("SD", path, f)) {
-    return {""};
-  }
-
-  String content = "";
-  constexpr size_t maxSize = 50000;  // Limit to 50KB
-  size_t readSize = 0;
-  while (f.available() && readSize < maxSize) {
-    const char c = static_cast<char>(f.read());
-    content += c;
-    readSize++;
-  }
-  f.close();
-  return content;
-}
-
-bool SDCardManager::readFileToStream(const char* path, Print& out, const size_t chunkSize) {
-  if (!initialized) {
-    if (Serial) Serial.println("SDCardManager: not initialized; cannot read file");
-    return false;
-  }
-
-  FsFile f;
-  if (!openFileForRead("SD", path, f)) {
-    return false;
-  }
-
-  constexpr size_t localBufSize = 256;
-  uint8_t buf[localBufSize];
-  const size_t toRead = (chunkSize == 0) ? localBufSize : (chunkSize < localBufSize ? chunkSize : localBufSize);
-
-  while (f.available()) {
-    const int r = f.read(buf, toRead);
-    if (r > 0) {
-      out.write(buf, static_cast<size_t>(r));
-    } else {
-      break;
-    }
-  }
-
-  f.close();
   return true;
 }
 
-size_t SDCardManager::readFileToBuffer(const char* path, char* buffer, const size_t bufferSize, const size_t maxBytes) {
-  if (!buffer || bufferSize == 0)
-    return 0;
+size_t SDCardManager::readFileToBuffer(const char* path, char* buffer, const size_t bufferSize,
+                                       const size_t maxBytes) {
+  if (!buffer || bufferSize == 0) return 0;
   if (!initialized) {
-    if (Serial) Serial.println("SDCardManager: not initialized; cannot read file");
+    LOG_ERR("SD", "not initialized; cannot read file");
     buffer[0] = '\0';
     return 0;
   }
@@ -274,9 +63,8 @@ size_t SDCardManager::readFileToBuffer(const char* path, char* buffer, const siz
     return 0;
   }
 
-  const size_t maxToRead = (maxBytes == 0) ? (bufferSize - 1) : min(maxBytes, bufferSize - 1);
+  const size_t maxToRead = (maxBytes == 0) ? (bufferSize - 1) : std::min(maxBytes, bufferSize - 1);
   size_t total = 0;
-
   while (f.available() && total < maxToRead) {
     constexpr size_t chunk = 64;
     const size_t want = maxToRead - total;
@@ -294,35 +82,14 @@ size_t SDCardManager::readFileToBuffer(const char* path, char* buffer, const siz
   return total;
 }
 
-bool SDCardManager::writeFile(const char* path, const String& content) {
-  if (!initialized) {
-    if (Serial) Serial.println("SDCardManager: not initialized; cannot write file");
-    return false;
-  }
-
-  if (vol().exists(path)) {
-    vol().remove(path);
-  }
-
-  FsFile f;
-  if (!openFileForWrite("SD", path, f)) {
-    if (Serial) Serial.printf("Failed to open file for write: %s\n", path);
-    return false;
-  }
-
-  const size_t written = f.print(content);
-  f.close();
-  return written == content.length();
-}
-
 bool SDCardManager::ensureDirectoryExists(const char* path) {
   if (!initialized) {
-    if (Serial) Serial.println("SDCardManager: not initialized; cannot create directory");
+    LOG_ERR("SD", "not initialized; cannot create directory");
     return false;
   }
 
-  if (vol().exists(path)) {
-    FsFile dir = vol().open(path);
+  if (_vol.exists(path)) {
+    FsFile dir = _vol.open(path);
     if (dir && dir.isDirectory()) {
       dir.close();
       return true;
@@ -330,17 +97,17 @@ bool SDCardManager::ensureDirectoryExists(const char* path) {
     dir.close();
   }
 
-  if (vol().mkdir(path)) {
+  if (_vol.mkdir(path)) {
     return true;
   }
-  if (Serial) Serial.printf("Failed to create directory: %s\n", path);
+  LOG_ERR("SD", "Failed to create directory: %s", path);
   return false;
 }
 
 bool SDCardManager::openFileForRead(const char* moduleName, const char* path, FsFile& file) {
-  file = vol().open(path, O_RDONLY);
+  file = _vol.open(path, O_RDONLY);
   if (!file) {
-    if (Serial) Serial.printf("[%lu] [%s] Failed to open file for reading: %s\n", millis(), moduleName, path);
+    LOG_DBG(moduleName, "Failed to open file for reading: %s", path);
     return false;
   }
   return true;
@@ -350,14 +117,10 @@ bool SDCardManager::openFileForRead(const char* moduleName, const std::string& p
   return openFileForRead(moduleName, path.c_str(), file);
 }
 
-bool SDCardManager::openFileForRead(const char* moduleName, const String& path, FsFile& file) {
-  return openFileForRead(moduleName, path.c_str(), file);
-}
-
 bool SDCardManager::openFileForWrite(const char* moduleName, const char* path, FsFile& file) {
-  file = vol().open(path, O_RDWR | O_CREAT | O_TRUNC);
+  file = _vol.open(path, O_RDWR | O_CREAT | O_TRUNC);
   if (!file) {
-    if (Serial) Serial.printf("[%lu] [%s] Failed to open file for writing: %s\n", millis(), moduleName, path);
+    LOG_ERR(moduleName, "Failed to open file for writing: %s", path);
     return false;
   }
   return true;
@@ -367,87 +130,38 @@ bool SDCardManager::openFileForWrite(const char* moduleName, const std::string& 
   return openFileForWrite(moduleName, path.c_str(), file);
 }
 
-bool SDCardManager::openFileForWrite(const char* moduleName, const String& path, FsFile& file) {
-  return openFileForWrite(moduleName, path.c_str(), file);
-}
-
-uint64_t SDCardManager::sdTotalBytes() const { return cachedTotalBytes; }
-
 bool SDCardManager::freeBytes(uint64_t* out) {
   if (!initialized || !out) {
     return false;
   }
-  const int32_t freeClusters = vol().freeClusterCount();
+  const int32_t freeClusters = _vol.freeClusterCount();
   if (freeClusters < 0) {
     return false;
   }
-  *out = static_cast<uint64_t>(freeClusters) * vol().bytesPerCluster();
+  *out = static_cast<uint64_t>(freeClusters) * _vol.bytesPerCluster();
   return true;
 }
 
 bool SDCardManager::recoverCard(uint8_t* errorBefore) {
-#if FREEINK_SD_SDMMC
   if (errorBefore) {
     *errorBefore = 0;
   }
   return true;
-#else
-  if (!initialized || !sd.card()) {
-    return false;
-  }
-  SdSpiCard* card = sd.card();
-  if (errorBefore) {
-    *errorBefore = card->errorCode();
-  }
-  // readStop() selects the card itself. writeStop() does not: the write
-  // failure path has already released chip-select, and a stop token sent
-  // with the card deselected is ignored while the driver marks itself idle.
-  if (card->sdState() == SdSpiCard::READ_STATE) {
-    return card->syncDevice();
-  }
-  if (card->sdState() != SdSpiCard::WRITE_STATE) {
-    return true;
-  }
-  const uint8_t err = card->errorCode();
-  const int8_t cs = BoardConfig::ACTIVE.sd.cs;
-  if (BoardConfig::ACTIVE.display.cs >= 0) {
-    digitalWrite(BoardConfig::ACTIVE.display.cs, HIGH);
-  }
-  const uint32_t hz = sdSpiHz();
-  SPI.beginTransaction(SPISettings(hz, MSBFIRST, SPI_MODE0));
-  if (cs >= 0) {
-    pinMode(cs, OUTPUT);
-    digitalWrite(cs, LOW);
-  }
-  bool ok = card->syncDevice();
-  if (!ok) {
-    ok = card->syncDevice();
-  }
-  if (cs >= 0) {
-    digitalWrite(cs, HIGH);
-  }
-  SPI.endTransaction();
-  ok = ok && card->sdState() == SdSpiCard::IDLE_STATE;
-  if (Serial) {
-    Serial.printf("[%lu] [SD] stop multi-block write err=0x%02X %s\n", millis(), err, ok ? "ok" : "failed");
-  }
-  return ok;
-#endif
 }
 
 uint64_t SDCardManager::sdUsedBytes() {
   if (!initialized) return 0;
-  const uint32_t now = millis();
+  const uint32_t now = static_cast<uint32_t>(millis());
   if (!cachedUsedBytesValid || (now - cachedUsedBytesAt) >= USED_BYTES_CACHE_TTL_MS) {
-    const int32_t freeClusters = vol().freeClusterCount();
-    const uint64_t clusterCount = vol().clusterCount();
+    const int32_t freeClusters = _vol.freeClusterCount();
+    const uint64_t clusterCount = _vol.clusterCount();
     if (freeClusters < 0) {
       cachedUsedBytes = 0;
     } else {
       const uint64_t cappedFree = (static_cast<uint64_t>(freeClusters) > clusterCount)
                                       ? clusterCount
                                       : static_cast<uint64_t>(freeClusters);
-      cachedUsedBytes = (clusterCount - cappedFree) * vol().bytesPerCluster();
+      cachedUsedBytes = (clusterCount - cappedFree) * _vol.bytesPerCluster();
     }
     cachedUsedBytesValid = true;
     cachedUsedBytesAt = now;
@@ -456,20 +170,17 @@ uint64_t SDCardManager::sdUsedBytes() {
 }
 
 bool SDCardManager::removeDir(const char* path) {
-  auto dir = vol().open(path);
-  if (!dir) {
-    return false;
-  }
-  if (!dir.isDirectory()) {
+  auto dir = _vol.open(path);
+  if (!dir || !dir.isDirectory()) {
     return false;
   }
 
   auto file = dir.openNextFile();
-  char name[128];
+  char name[256];
   while (file) {
-    String filePath = path;
-    if (!filePath.endsWith("/")) {
-      filePath += "/";
+    std::string filePath = path;
+    if (filePath.empty() || filePath.back() != '/') {
+      filePath += '/';
     }
     file.getName(name, sizeof(name));
     filePath += name;
@@ -479,12 +190,12 @@ bool SDCardManager::removeDir(const char* path) {
         return false;
       }
     } else {
-      if (!vol().remove(filePath.c_str())) {
+      if (!_vol.remove(filePath.c_str())) {
         return false;
       }
     }
     file = dir.openNextFile();
   }
 
-  return vol().rmdir(path);
+  return _vol.rmdir(path);
 }

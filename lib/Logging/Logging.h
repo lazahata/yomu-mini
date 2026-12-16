@@ -1,11 +1,5 @@
 #pragma once
 
-#include <Arduino.h>
-#include <HardwareSerial.h>
-#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
-#include <HWCDC.h>
-#endif
-
 #include <string>
 
 /*
@@ -17,31 +11,16 @@ Define LOG_LEVEL to control log verbosity:
 1 = ERR + INF
 2 = ERR + INF + DBG
 If not defined, defaults to 0
-
-If you have a legitimate need for raw Serial access (e.g., binary data,
-special formatting), use the underlying logSerial object directly:
-    logSerial.printf("Special case: %d\n", value);
-    logSerial.write(binaryData, length);
-
-The logSerial reference (defined below) points to the real Serial object and
-won't trigger deprecation warnings.
 */
 
 #ifndef LOG_LEVEL
 #define LOG_LEVEL 0
 #endif
 
-#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
-static HWCDC& logSerial = Serial;
-#define LOG_SERIAL_HAS_TX_TIMEOUT 1
-#else
-static HardwareSerial& logSerial = Serial;
-#define LOG_SERIAL_HAS_TX_TIMEOUT 0
-#endif
+void logPrintf(const char* level, const char* origin, const char* format, ...)
+    __attribute__((format(printf, 3, 4)));
 
-void logPrintf(const char* level, const char* origin, const char* format, ...);
-
-// Optional extra sink (SD card, etc.). `urgent` is true for ERR and INF.
+// Optional extra sink (SD card, etc.). `urgent` means flush now (ERR).
 using LogSinkFn = void (*)(const char* line, bool urgent);
 void setLogSink(LogSinkFn fn);
 
@@ -76,23 +55,3 @@ void clearLastLogs();
 // logMessages is untrusted garbage. Callers should call clearLastLogs() when
 // this returns true so getLastLogs() does not dump corrupt data into crash reports.
 bool sanitizeLogHead();
-
-class MySerialImpl : public Print {
- public:
-  void begin(unsigned long baud) { logSerial.begin(baud); }
-
-  // Support boolean conversion for compatibility with code like:
-  //   if (Serial) or while (!Serial)
-  operator bool() const { return logSerial; }
-
-  __attribute__((deprecated("Use LOG_* macro instead"))) size_t printf(const char* format, ...);
-  size_t write(uint8_t b) override;
-  size_t write(const uint8_t* buffer, size_t size) override;
-  void flush() override;
-  static MySerialImpl instance;
-};
-
-#ifdef Serial
-#undef Serial
-#endif
-#define Serial MySerialImpl::instance

@@ -1,126 +1,146 @@
 #include "EpdBus.h"
 
+#include <Logging.h>
 #include <driver/gpio.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
-#if FREEINK_DEVICE_PAPERMONO
-#include <PaperMonoBoard.h>
-#endif
-
-// Consumer escape hatch for boards whose EPD power/reset live behind glue the
-// SDK doesn't know. Weak REFERENCES only — an SDK-internal implementation
-// can't ride these (a weak ref doesn't force the archive member that defines
-// it to link), which is why the Paper Mono path below is a direct call into
-// its board-support header instead.
-extern "C" void freeink_board_epd_power(bool enabled) __attribute__((weak));
-extern "C" void freeink_board_epd_reset(bool high) __attribute__((weak));
-
-namespace {
-// EPD power/reset for boards without direct GPIOs: SDK board support first,
-// then the consumer hooks.
-void boardEpdPower(bool enabled) {
-#if FREEINK_DEVICE_PAPERMONO
-  freeink::papermono::setEpdPower(enabled);
-#else
-  if (freeink_board_epd_power) freeink_board_epd_power(enabled);
-#endif
-}
-bool boardEpdPowerAvailable() {
-#if FREEINK_DEVICE_PAPERMONO
-  return true;
-#else
-  return freeink_board_epd_power != nullptr;
-#endif
-}
-void boardEpdReset(bool high) {
-#if FREEINK_DEVICE_PAPERMONO
-  freeink::papermono::setEpdReset(high);
-#else
-  if (freeink_board_epd_reset) freeink_board_epd_reset(high);
-#endif
-}
-}  // namespace
+#include <cstring>
 
 namespace freeink {
 
-// ── ISR-driven waveform-completion notification ──────────────────────────────
-// A single binary semaphore, shared between the BUSY-pin GPIO ISR and
-// waitRefreshComplete(). The ISR is attached only for the duration of one
-// refresh wait (and only after the waveform is confirmed running), so it fires
-// on the real completion edge, not on the idle->busy transition or SPI noise.
-// File-static so the plain-C ISR can reach it; only one panel is ever active at
-// a time, so a single instance is safe. DRAM_ATTR keeps it out of flash for the
-// IRAM_ATTR ISR. Ported from the CrossPoint community-sdk EInkDisplay.
+namespace {
+
+constexpr size_t kMaxFifoBytes = 64;
+
 static DRAM_ATTR SemaphoreHandle_t s_epdRefreshDone = nullptr;
 
-static void IRAM_ATTR epdBusyIsr() {
+static void IRAM_ATTR epdBusyIsr(void* /*arg*/) {
   if (!s_epdRefreshDone) return;
   BaseType_t woken = pdFALSE;
   xSemaphoreGiveFromISR(s_epdRefreshDone, &woken);
   if (woken) portYIELD_FROM_ISR();
 }
 
+void pinOutput(const int8_t pin, const int level) {
+  if (pin < 0) return;
+  const auto g = static_cast<gpio_num_t>(pin);
+  gpio_config_t cfg{};
+  cfg.pin_bit_mask = 1ULL << pin;
+  cfg.mode = GPIO_MODE_OUTPUT;
+  gpio_config(&cfg);
+  gpio_set_level(g, level);
+}
+
+void pinInput(const int8_t pin, const bool pullUp) {
+  if (pin < 0) return;
+  gpio_config_t cfg{};
+  cfg.pin_bit_mask = 1ULL << pin;
+  cfg.mode = GPIO_MODE_INPUT;
+  cfg.pull_up_en = pullUp ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE;
+  cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
+  gpio_config(&cfg);
+}
+
+inline void setPin(const int8_t pin, const int level) {
+  gpio_set_level(static_cast<gpio_num_t>(pin), level);
+}
+
+inline int readPin(const int8_t pin) {
+  return gpio_get_level(static_cast<gpio_num_t>(pin));
+}
+
+}  // namespace
+
 void EpdBus::begin(const EpdPins& pins, uint32_t spiHz, BusyPolarity busy, int8_t spiMiso, int8_t coCs) {
   _pins = pins;
   _spiHz = spiHz;
   _busy = busy;
   _coCs = coCs;
-  _spi = SPISettings(spiHz, MSBFIRST, SPI_MODE0);
 
-  // One-shot semaphore backing waitRefreshComplete()'s ISR wait (created once).
-  if (!s_epdRefreshDone) s_epdRefreshDone = xSemaphoreCreateBinary();
+  if (!s_epdRefreshDone) {
+    s_epdRefreshDone = xSemaphoreCreateBinary();
+  }
 
-  // Power the EPD rail first (boards that gate it, e.g. Sticky's EP_PWR_EN), so the
-  // panel is alive before SPI bring-up and the reset pulse. No-op when unassigned.
-  // gpio_hold_dis first: PowerManager::powerDownRailsForSleep() holds this pin LOW
-  // for deep sleep, and the hold survives the wake reset — without releasing it,
-  // the HIGH write silently bounces off the latch and the rail stays off.
   if (pins.powerEnable >= 0) {
     gpio_hold_dis(static_cast<gpio_num_t>(pins.powerEnable));
-    pinMode(pins.powerEnable, OUTPUT);
-    digitalWrite(pins.powerEnable, HIGH);
-    delay(100);
-  } else if (boardEpdPowerAvailable()) {
-    boardEpdPower(true);
+    pinOutput(pins.powerEnable, 1);
     delay(100);
   }
 
-  SPI.begin(pins.sclk, spiMiso, pins.mosi, pins.cs);
-
-  pinMode(pins.cs, OUTPUT);
-  pinMode(pins.dc, OUTPUT);
-  // Release any deep-sleep hold on RST. powerDownRailsForSleep() holds it HIGH
-  // while the panel rail remains powered, or LOW alongside a gated-off rail;
-  // either hold survives the wake reset and would make the reset pulse below
-  // bounce off the latch. Boards routing RST through an IO expander leave the
-  // pin unassigned and reset via the freeink_board_epd_reset hook instead.
+  pinOutput(pins.cs, 1);
+  pinOutput(pins.dc, 1);
   if (pins.rst >= 0) {
     gpio_hold_dis(static_cast<gpio_num_t>(pins.rst));
-    pinMode(pins.rst, OUTPUT);
+    pinOutput(pins.rst, 1);
   }
-  pinMode(pins.busy, busy == BusyPolarity::ActiveLow ? INPUT_PULLUP : INPUT);
+  pinInput(pins.busy, busy == BusyPolarity::ActiveLow);
   if (_coCs >= 0) {
-    pinMode(_coCs, OUTPUT);
-    digitalWrite(_coCs, HIGH);
+    pinOutput(_coCs, 1);
   }
-  digitalWrite(pins.cs, HIGH);
-  digitalWrite(pins.dc, HIGH);
+
+  if (_dev) {
+    spi_bus_remove_device(_dev);
+    _dev = nullptr;
+  }
+  if (!_busInitialized) {
+    spi_bus_config_t busCfg{};
+    busCfg.mosi_io_num = pins.mosi;
+    busCfg.miso_io_num = spiMiso;
+    busCfg.sclk_io_num = pins.sclk;
+    busCfg.quadwp_io_num = -1;
+    busCfg.quadhd_io_num = -1;
+    busCfg.max_transfer_sz = static_cast<int>(kMaxFifoBytes);
+    const esp_err_t err = spi_bus_initialize(SPI2_HOST, &busCfg, SPI_DMA_DISABLED);
+    if (err == ESP_OK || err == ESP_ERR_INVALID_STATE) {
+      _busInitialized = true;
+    } else {
+      LOG_ERR("EPD", "spi_bus_initialize failed (%d)", static_cast<int>(err));
+    }
+  }
+  if (_busInitialized) {
+    spi_device_interface_config_t devCfg{};
+    devCfg.mode = 0;
+    devCfg.clock_speed_hz = static_cast<int>(spiHz);
+    devCfg.spics_io_num = -1;
+    devCfg.queue_size = 1;
+    const esp_err_t err = spi_bus_add_device(SPI2_HOST, &devCfg, &_dev);
+    if (err != ESP_OK) {
+      LOG_ERR("EPD", "spi_bus_add_device failed (%d)", static_cast<int>(err));
+    }
+  }
+}
+
+void EpdBus::spiWriteByte(const uint8_t b) {
+  if (!_dev) return;
+  spi_transaction_t t{};
+  t.flags = SPI_TRANS_USE_TXDATA;
+  t.length = 8;
+  t.tx_data[0] = b;
+  spi_device_polling_transmit(_dev, &t);
+}
+
+void EpdBus::spiWriteBytes(const uint8_t* d, const uint16_t len) {
+  if (!_dev || !d || len == 0) return;
+  uint16_t off = 0;
+  while (off < len) {
+    const uint16_t rem = static_cast<uint16_t>(len - off);
+    const uint16_t n = rem > kMaxFifoBytes ? static_cast<uint16_t>(kMaxFifoBytes) : rem;
+    spi_transaction_t t{};
+    t.length = static_cast<size_t>(n) * 8;
+    t.tx_buffer = d + off;
+    spi_device_polling_transmit(_dev, &t);
+    off = static_cast<uint16_t>(off + n);
+  }
 }
 
 void EpdBus::reset(uint16_t extraSettleMs) {
-  const auto setReset = [this](bool high) {
-    if (_pins.rst >= 0) {
-      digitalWrite(_pins.rst, high ? HIGH : LOW);
-    } else {
-      boardEpdReset(high);
-    }
-  };
-  setReset(true);
+  if (_pins.rst < 0) return;
+  setPin(_pins.rst, 1);
   delay(10);
-  setReset(false);
+  setPin(_pins.rst, 0);
   delay(10);
-  setReset(true);
+  setPin(_pins.rst, 1);
   delay(10);
   if (extraSettleMs) {
     delay(extraSettleMs);
@@ -128,43 +148,47 @@ void EpdBus::reset(uint16_t extraSettleMs) {
 }
 
 void EpdBus::cmd(uint8_t c) {
-  SPI.beginTransaction(_spi);
-  digitalWrite(_pins.dc, LOW);
-  digitalWrite(_pins.cs, LOW);
-  SPI.transfer(c);
-  digitalWrite(_pins.cs, HIGH);
-  SPI.endTransaction();
+  if (!_dev) return;
+  spi_device_acquire_bus(_dev, portMAX_DELAY);
+  setPin(_pins.dc, 0);
+  setPin(_pins.cs, 0);
+  spiWriteByte(c);
+  setPin(_pins.cs, 1);
+  spi_device_release_bus(_dev);
 }
 
 void EpdBus::data(uint8_t d) {
-  SPI.beginTransaction(_spi);
-  digitalWrite(_pins.dc, HIGH);
-  digitalWrite(_pins.cs, LOW);
-  SPI.transfer(d);
-  digitalWrite(_pins.cs, HIGH);
-  SPI.endTransaction();
+  if (!_dev) return;
+  spi_device_acquire_bus(_dev, portMAX_DELAY);
+  setPin(_pins.dc, 1);
+  setPin(_pins.cs, 0);
+  spiWriteByte(d);
+  setPin(_pins.cs, 1);
+  spi_device_release_bus(_dev);
 }
 
 void EpdBus::data(const uint8_t* d, uint16_t len) {
-  SPI.beginTransaction(_spi);
-  digitalWrite(_pins.dc, HIGH);
-  digitalWrite(_pins.cs, LOW);
-  SPI.writeBytes(d, len);
-  digitalWrite(_pins.cs, HIGH);
-  SPI.endTransaction();
+  if (!_dev) return;
+  spi_device_acquire_bus(_dev, portMAX_DELAY);
+  setPin(_pins.dc, 1);
+  setPin(_pins.cs, 0);
+  spiWriteBytes(d, len);
+  setPin(_pins.cs, 1);
+  spi_device_release_bus(_dev);
 }
 
 void EpdBus::cmdData(uint8_t c, const uint8_t* d, uint16_t len) {
-  SPI.beginTransaction(_spi);
-  digitalWrite(_pins.cs, LOW);
-  digitalWrite(_pins.dc, LOW);
-  SPI.transfer(c);
+  if (!_dev) return;
+  spi_device_acquire_bus(_dev, portMAX_DELAY);
+  setPin(_pins.cs, 0);
+  setPin(_pins.dc, 0);
+  spiWriteByte(c);
   if (len > 0 && d != nullptr) {
-    digitalWrite(_pins.dc, HIGH);
-    SPI.writeBytes(d, len);
+    setPin(_pins.dc, 1);
+    spiWriteBytes(d, len);
   }
-  digitalWrite(_pins.cs, HIGH);
-  SPI.endTransaction();
+  setPin(_pins.cs, 1);
+  spi_device_release_bus(_dev);
 }
 
 void EpdBus::cmdData2(uint8_t c, uint8_t d0, uint8_t d1) {
@@ -174,47 +198,48 @@ void EpdBus::cmdData2(uint8_t c, uint8_t d0, uint8_t d1) {
 
 void EpdBus::beginTxn() {
   if (_coCs >= 0) {
-    digitalWrite(_coCs, HIGH);
+    setPin(_coCs, 1);
   }
-  SPI.beginTransaction(_spi);
-  digitalWrite(_pins.cs, LOW);
+  if (_dev) {
+    spi_device_acquire_bus(_dev, portMAX_DELAY);
+  }
+  setPin(_pins.cs, 0);
 }
 
 void EpdBus::endTxn() {
-  digitalWrite(_pins.cs, HIGH);
-  SPI.endTransaction();
+  setPin(_pins.cs, 1);
+  if (_dev) {
+    spi_device_release_bus(_dev);
+  }
 }
 
 void EpdBus::rawCmd(uint8_t c) {
-  digitalWrite(_pins.dc, LOW);
-  SPI.transfer(c);
-  digitalWrite(_pins.dc, HIGH);
+  setPin(_pins.dc, 0);
+  spiWriteByte(c);
+  setPin(_pins.dc, 1);
 }
 
 void EpdBus::rawData(uint8_t d) {
-  digitalWrite(_pins.dc, HIGH);
-  SPI.transfer(d);
+  setPin(_pins.dc, 1);
+  spiWriteByte(d);
 }
 
 void EpdBus::rawWriteBytes(const uint8_t* d, uint16_t len) {
-  digitalWrite(_pins.dc, HIGH);
-  SPI.writeBytes(d, len);
+  setPin(_pins.dc, 1);
+  spiWriteBytes(d, len);
 }
 
 void EpdBus::waitBusy(const char* tag) { waitBusy(_busy, tag); }
 
 void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
   const unsigned long start = millis();
-  // Both hooks engage lazily, only once the wait has proven long (see
-  // setBusyWaitHooks). longWait gates the slice hook independently of the
-  // begin hook's presence; hookFired guarantees the end hook is balanced.
   bool longWait = false;
   bool hookFired = false;
   bool x3SawLow = false;
 
   if (p == BusyPolarity::ActiveHigh) {
-    while (digitalRead(_pins.busy) == HIGH) {
-      busyIdle(longWait, HIGH, 1);
+    while (readPin(_pins.busy) == 1) {
+      busyIdle(longWait, 1, 1);
       if (!longWait && millis() - start > BUSY_WAIT_HOOK_THRESHOLD_MS) {
         longWait = true;
         if (_busyWaitBeginHook != nullptr) {
@@ -225,10 +250,10 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
       if (millis() - start > 30000) break;
     }
   } else if (p == BusyPolarity::ActiveLow) {
-    bool busy = digitalRead(_pins.busy) == LOW;
+    bool busy = readPin(_pins.busy) == 0;
     if (!busy) {
       while (millis() - start < 100) {
-        if (digitalRead(_pins.busy) == LOW) {
+        if (readPin(_pins.busy) == 0) {
           busy = true;
           break;
         }
@@ -237,7 +262,7 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
     }
     if (busy) {
       do {
-        busyIdle(longWait, LOW, 10);
+        busyIdle(longWait, 0, 10);
         if (!longWait && millis() - start > BUSY_WAIT_HOOK_THRESHOLD_MS) {
           longWait = true;
           if (_busyWaitBeginHook != nullptr) {
@@ -246,17 +271,12 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
           }
         }
         if (millis() - start > 30000) break;
-      } while (digitalRead(_pins.busy) == LOW);
+      } while (readPin(_pins.busy) == 0);
     }
   } else if (p == BusyPolarity::UcIdleHigh) {
-    // X4 Pro UC8179/UC8279 production behavior: allow one RTOS tick for the
-    // command to take effect, then wait only for the documented idle level.
-    // There is deliberately no fixed millisecond timeout on this controller
-    // path; issuing the next command while BUSY_N is still LOW can make the UC
-    // controller discard plane or LUT writes.
     delay(1);
-    while (digitalRead(_pins.busy) == LOW) {
-      busyIdle(longWait, LOW, 1);
+    while (readPin(_pins.busy) == 0) {
+      busyIdle(longWait, 0, 1);
       if (!longWait && millis() - start > BUSY_WAIT_HOOK_THRESHOLD_MS) {
         longWait = true;
         if (_busyWaitBeginHook != nullptr) {
@@ -265,15 +285,15 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
         }
       }
     }
-  } else {  // X3TwoPhase: wait for the LOW edge, then wait back to HIGH
-    while (digitalRead(_pins.busy) == HIGH) {
+  } else {
+    while (readPin(_pins.busy) == 1) {
       delay(1);
       if (millis() - start > 1000) break;
     }
-    if (digitalRead(_pins.busy) == LOW) {
+    if (readPin(_pins.busy) == 0) {
       x3SawLow = true;
-      while (digitalRead(_pins.busy) == LOW) {
-        busyIdle(longWait, LOW, 1);
+      while (readPin(_pins.busy) == 0) {
+        busyIdle(longWait, 0, 1);
         if (!longWait && millis() - start > BUSY_WAIT_HOOK_THRESHOLD_MS) {
           longWait = true;
           if (_busyWaitBeginHook != nullptr) {
@@ -289,96 +309,76 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
   if (hookFired && _busyWaitEndHook != nullptr) _busyWaitEndHook();
   if (p == BusyPolarity::X3TwoPhase && !x3SawLow) return;
 
-  if (tag && Serial) {
-    Serial.printf("[%lu]   Wait complete: %s (%lu ms)\n", millis(), tag, millis() - start);
+  if (tag) {
+    LOG_DBG("EPD", "Wait complete: %s (%lu ms)", tag, millis() - start);
   }
 }
 
 void EpdBus::waitRefreshComplete(const char* tag) {
-  // The X4 Pro UC production wait is level-based, not edge-qualified. Keep the
-  // same one-tick/idle-HIGH rule for refresh completion so a missed assertion
-  // edge can never make the caller write RAM while the waveform is still busy.
   if (_busy == BusyPolarity::UcIdleHigh) {
     waitBusy(_busy, tag);
     return;
   }
-  // A host that installed a busy-wait slice hook (e.g. CrossPoint light-sleeping
-  // through the refresh) must keep the polling path: waitBusy() invokes the slice
-  // hook on each idle step, while this ISR path sleeps the task on a semaphore and
-  // never calls it. Bypassing the hook costs that host its power policy (~9% more
-  // per refresh, measured ~29 mC vs ~26.5 mC on X3), and is a latent hazard: edge
-  // interrupts do not fire during light sleep, so a completion edge taken while the
-  // host is slept would be missed and the wait would stall to its 30 s timeout. The
-  // slice hook already delivers GPIO-precise wake, so the ISR path buys these hosts
-  // nothing — fall back to the hooked poll.
   if (_busyWaitSliceHook != nullptr) {
-    // Refresh-completion context: BUSY assertion can trail MASTER_ACTIVATION
-    // by a few microseconds, and the ActiveHigh polled path (unlike ActiveLow's
-    // 100 ms grace loop, or the ISR path's 20 ms edge wait below) would fall
-    // through immediately — returning mid-waveform, after which single-buffer
-    // drivers rewrite controller RAM while the panel is still driving. Give
-    // the poll the same bounded grace here, in the refresh-only context, so
-    // waitBusy() itself (which also serves command waits where BUSY may never
-    // assert) stays untouched for every other caller.
     if (_busy == BusyPolarity::ActiveHigh) {
       const unsigned long graceStart = millis();
-      while (digitalRead(_pins.busy) != HIGH && millis() - graceStart < 20) {
+      while (readPin(_pins.busy) != 1 && millis() - graceStart < 20) {
         delayMicroseconds(200);
       }
     }
     waitBusy(tag);
     return;
   }
-  // ISR-driven completion wait: sleep the task on a semaphore and wake on the
-  // exact BUSY completion edge, instead of polling every 1 ms. Falls back to
-  // polling if the semaphore could not be created.
   if (!s_epdRefreshDone) {
     waitBusy(tag);
     return;
   }
-  // Levels by polarity. CHANGE is armed so both the delayed BUSY assertion and
-  // its completion are event-driven; the task never polls during either phase.
+
   const bool activeHigh = (_busy == BusyPolarity::ActiveHigh);
-  const int doneLevel = activeHigh ? LOW : HIGH;
-  const int workingLevel = activeHigh ? HIGH : LOW;
+  const int doneLevel = activeHigh ? 0 : 1;
+  const int workingLevel = activeHigh ? 1 : 0;
   const unsigned long start = millis();
+  const auto busyGpio = static_cast<gpio_num_t>(_pins.busy);
 
-  xSemaphoreTake(s_epdRefreshDone, 0);  // drain any stale token
-  attachInterrupt(digitalPinToInterrupt(_pins.busy), epdBusyIsr, CHANGE);
+  xSemaphoreTake(s_epdRefreshDone, 0);
+  (void)gpio_install_isr_service(0);
+  gpio_set_intr_type(busyGpio, GPIO_INTR_ANYEDGE);
+  gpio_isr_handler_add(busyGpio, epdBusyIsr, nullptr);
 
-  bool sawWorking = digitalRead(_pins.busy) == workingLevel;
+  auto disarm = [&]() {
+    gpio_isr_handler_remove(busyGpio);
+    gpio_set_intr_type(busyGpio, GPIO_INTR_DISABLE);
+  };
+
+  bool sawWorking = readPin(_pins.busy) == workingLevel;
   if (!sawWorking) {
-    // BUSY assertion can trail MASTER_ACTIVATION by a few microseconds. Sleep
-    // until an edge instead of delay(1) polling. No edge in 20 ms means the
-    // command was a no-op or its entire pulse completed before we armed.
     if (xSemaphoreTake(s_epdRefreshDone, pdMS_TO_TICKS(20)) != pdTRUE) {
-      detachInterrupt(digitalPinToInterrupt(_pins.busy));
+      disarm();
       return;
     }
-    sawWorking = digitalRead(_pins.busy) == workingLevel;
-    if (!sawWorking && digitalRead(_pins.busy) == doneLevel) {
-      detachInterrupt(digitalPinToInterrupt(_pins.busy));
+    sawWorking = readPin(_pins.busy) == workingLevel;
+    if (!sawWorking && readPin(_pins.busy) == doneLevel) {
+      disarm();
       return;
     }
   }
 
-  // Long sleep — fire the power hooks (if any) around it, matching the poll path.
   const bool hook = (_busyWaitBeginHook != nullptr);
   if (hook) _busyWaitBeginHook();
-  while (digitalRead(_pins.busy) != doneLevel) {
+  while (readPin(_pins.busy) != doneLevel) {
     if (xSemaphoreTake(s_epdRefreshDone, pdMS_TO_TICKS(30000)) != pdTRUE) break;
   }
   if (hook && _busyWaitEndHook != nullptr) _busyWaitEndHook();
 
-  detachInterrupt(digitalPinToInterrupt(_pins.busy));
-  if (tag && Serial) {
-    Serial.printf("[%lu]   Wait complete: %s (%lu ms)\n", millis(), tag, millis() - start);
+  disarm();
+  if (tag) {
+    LOG_DBG("EPD", "Wait complete: %s (%lu ms)", tag, millis() - start);
   }
 }
 
 void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t height, uint16_t widthBytes) {
-  cmd(ramCmd);  // own CS pulse
-  beginTxn();   // single CS-low burst for the whole plane
+  cmd(ramCmd);
+  beginTxn();
   for (int y = static_cast<int>(height) - 1; y >= 0; y--) {
     rawWriteBytes(plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
   }
@@ -387,9 +387,6 @@ void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t hei
 
 void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint16_t height,
                                       uint16_t widthBytes) {
-  // Streams ~plane[i] row-reversed without a host-side copy of the inverted
-  // frame (the C3 boards have no RAM to spare for one). Same single CS-low
-  // burst contract as sendPlaneFlipped().
   uint8_t chunk[128];
   cmd(ramCmd);
   beginTxn();
@@ -409,8 +406,6 @@ void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint
 }
 
 void EpdBus::fillPlane(uint8_t ramCmd, uint8_t fillByte, uint16_t height, uint16_t widthBytes) {
-  // Reusable constant-fill chunk; wide rows are written in multiple bursts so a
-  // widthBytes larger than the chunk is streamed in full (no silent truncation).
   uint8_t chunk[128];
   memset(chunk, fillByte, sizeof(chunk));
   cmd(ramCmd);

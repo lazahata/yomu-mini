@@ -1,2 +1,2 @@
-/* Compile ChaN's tjpgd from the FreeInk tree. The include path points at the original. */
+/* Compile ChaN's tjpgd from lib/ingest/third_party/tjpgd. */
 #include "tjpgd.c"

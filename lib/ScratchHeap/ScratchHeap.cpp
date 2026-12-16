@@ -1,8 +1,8 @@
 #include "ScratchHeap.h"
 
-#include <Arduino.h>
 #include <Logging.h>
 #include <esp_heap_caps.h>
+#include <esp_system.h>
 
 #include <cstdlib>
 
@@ -25,7 +25,7 @@ size_t bytesFor(const uint16_t width, const uint16_t height) {
 }
 
 void logHeap(const char* what) {
-  LOG_INF("HEAP", "%s: freeHeap=%u largestFreeBlock=%u", what, static_cast<unsigned>(ESP.getFreeHeap()),
+  LOG_INF("HEAP", "%s: freeHeap=%u largestFreeBlock=%u", what, static_cast<unsigned>(esp_get_free_heap_size()),
           static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
 }
 
@@ -39,7 +39,7 @@ bool ScratchHeap::reserve(const uint16_t width, const uint16_t height) {
   uint8_t* next = static_cast<uint8_t*>(malloc(need));
   if (!next) {
     LOG_ERR("HEAP", "Failed to reserve scratch (%lu bytes): freeHeap=%u largestFreeBlock=%u",
-            static_cast<unsigned long>(need), static_cast<unsigned>(ESP.getFreeHeap()),
+            static_cast<unsigned long>(need), static_cast<unsigned>(esp_get_free_heap_size()),
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
     return false;
   }

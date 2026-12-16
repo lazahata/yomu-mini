@@ -12,9 +12,9 @@
 // The public surface below is byte-compatible with the EInkDisplay API, so
 // firmware builds unchanged through the EInkDisplay.h alias.
 
-#include <Arduino.h>
-#include <BoardConfig.h>  // device flags (sizes the framebuffer for the largest panel)
-#include <SPI.h>
+#include <X4cPins.h>
+
+#include <cstdint>
 
 #include "../src/bus/EpdBus.h"
 
@@ -78,7 +78,7 @@ class FreeInkDisplay {
   // Sized to the largest panel in the build — derived from the device set in the
   // registry (no device names here). One binary holds whichever panel is
   // runtime-selected; a single-device build gets exactly that panel's size.
-  static constexpr uint32_t MAX_BUFFER_SIZE = BoardConfig::MAX_FRAMEBUFFER_BYTES;
+  static constexpr uint32_t MAX_BUFFER_SIZE = x4c::kDisplayBufferSize;
 
   // Runtime dimensions
   uint16_t getDisplayWidth() const { return displayWidth; }

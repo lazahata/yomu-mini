@@ -1,5 +1,6 @@
 #include "TypesetBook.h"
 
+#include <HalTime.h>
 #include <Logging.h>
 
 #include <cstdio>

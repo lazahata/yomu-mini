@@ -1,6 +1,6 @@
 #include "update/SdUpdate.h"
 
-#include <Arduino.h>
+#include <HalTime.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <esp_ota_ops.h>

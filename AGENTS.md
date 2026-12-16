@@ -4,7 +4,7 @@ EPUB, plain-text, and DRM-free MOBI/AZW3 reader firmware for the Xteink X4 Class
 
 ## Device and Books
 
-- Target: Xteink X4 Classic (`env:x4c`), ESP32-S3, 16 MB flash, 8 MB octal PSRAM, 1-bit SDMMC, 800×480 landscape panel painted as 480×800 portrait in 1-bit black-and-white.
+- Target: Xteink X4 Classic (`env:x4c`), pure ESP-IDF 5.5 (`framework = espidf`), ESP32-S3, 16 MB flash, 8 MB octal PSRAM, 1-bit SDMMC, 800×480 landscape panel painted as 480×800 portrait in 1-bit black-and-white.
 - Supported books: `.epub`, `.txt`, and DRM-free reflowable `.mobi`, `.azw3`, and `.azw`. Leave `.xtch`, `.xtc`, encrypted books, fixed-layout books, and KFX unsupported.
 - User-facing UI strings live in `src/ui/UiText.h` and stay Japanese (CJK must fit firmware `jp_12`; Latin uses built-in Ubuntu 12). Logs stay English.
 
@@ -17,8 +17,6 @@ The reading pipeline is three stages:
 - `lib/ingest/` — unpack `.epub`, `.mobi`/`.azw3`/`.azw`, or `.txt` into packed `Atom` streams (`IRAF`), chapter tables, and 1-bit dithered picture sidecars (`PIC3`). Does not depend on `lib/typeset/`.
 - `lib/typeset/` — `Kinsoku` + `PageLayouter` (`Atom` → positioned `GlyphRun`s). Depends on `lib/ingest/` (`Atom.h`) only.
 - `lib/Book/` — `TypesetBook` orchestrates incremental ingest, SD-backed page indexing (`TID9`/`TIDA`), and 1-bit painting (`TypesetBookPaint.cpp`) onto `Gfx` using `lib/BookFace/` and `lib/ReadFace/`.
-
-Do not edit `freeink-sdk/` or build `reference/`.
 
 ## Build and Tests
 

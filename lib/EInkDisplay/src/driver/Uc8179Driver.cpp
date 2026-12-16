@@ -1,13 +1,11 @@
 #include "Uc8179Driver.h"
 
-#include <Arduino.h>
-
-#include <string.h>
-
-#include <BoardConfig.h>
-#if defined(BOARD_HAS_PSRAM)
+#include <HalTime.h>
+#include <X4cPins.h>
+#include <driver/gpio.h>
 #include <esp_heap_caps.h>
-#endif
+
+#include <cstring>
 
 namespace freeink {
 namespace {
@@ -92,16 +90,13 @@ const Uc8179Config& uc8179DefaultConfig() {
 // Visible geometry comes from the active BoardProfile (X4 / X4 Pro, 800x480).
 Uc8179Driver::Uc8179Driver(const Uc8179Config& cfg)
     : _cfg(cfg),
-      _w(BoardConfig::ACTIVE.displayWidth),
-      _h(BoardConfig::ACTIVE.displayHeight),
-      _wb(BoardConfig::ACTIVE.displayWidth / 8),
+      _w(x4c::kDisplayWidth),
+      _h(x4c::kDisplayHeight),
+      _wb(x4c::kDisplayWidthBytes),
       _tresH(cfg.tresHeight),
-      _bufferSize(static_cast<uint32_t>(BoardConfig::ACTIVE.displayWidth / 8) * BoardConfig::ACTIVE.displayHeight) {}
+      _bufferSize(x4c::kDisplayBufferSize) {}
 
-uint32_t Uc8179Driver::spiHz() const {
-  // UC8179 serial write timing is rated to 20 MHz, same as the rest of the family.
-  return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 16000000;
-}
+uint32_t Uc8179Driver::spiHz() const { return x4c::kEpdSpiHz; }
 
 PanelGeometry Uc8179Driver::geometry() const { return {_w, _h, _wb, _bufferSize}; }
 
@@ -349,7 +344,7 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   {
     const int8_t busyPin = bus.pins().busy;
     const unsigned long t0 = millis();
-    while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
+    while (gpio_get_level(static_cast<gpio_num_t>(busyPin)) == 1 && millis() - t0 < 50) delay(1);
   }
   _pendingPartial = fast;
   _pendingTurnOff = turnOff;

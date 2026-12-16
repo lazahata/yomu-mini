@@ -35,7 +35,7 @@ When bumping an IR, plan, or index layout assumption, bump its magic so stale ca
 
 ## Fonts and `.ttc` Collections
 
-- `freeink-sdk/libs/font/FreeInkFont` does not compile FreeType's `cff`, `psaux`, or `pshinter` modules and hardcodes `face_index = 0`. Do not edit the submodule.
+- `lib/FreeInkFont` does not compile FreeType's `cff`, `psaux`, or `pshinter` modules and hardcodes `face_index = 0`.
 - `.ttc` face indices `> 0` work via `lib/ReadFace/TtcUtil.h`: `ReadFace` builds a <= 1036-byte virtual SFNT header in PSRAM with table offsets shifted by `+headerLen` and feeds `FreeInkFont::initStream` over `[0..headerLen) + [headerLen..headerLen+fileSize)`.
 - `ttc::inspectCollection` enumerates faces in a `.ttc` and skips `'OTTO'` (CFF) faces.
 - `BookFace::metricsId` keeps the path-only hash for `faceIndex == 0` and mixes `h ^= (uint32_t)faceIndex * 0x9E3779B9u` for `faceIndex > 0`.

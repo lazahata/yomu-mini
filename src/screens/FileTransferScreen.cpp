@@ -2,19 +2,17 @@
 
 #include <Gfx.h>
 #include <Logging.h>
-#include <WiFi.h>
 
 #include <cstdio>
 
+#include "network/WifiManager.h"
+#include "network/WifiSession.h"
 #include "ui/UiText.h"
 #include "ui/fontIds.h"
-#include "network/WifiSession.h"
 
 void FileTransferScreen::onEnter() {
   Screen::onEnter();
-  // Keep the radio awake and allow the AP to come back without a reboot.
-  WiFi.setSleep(false);
-  WiFi.setAutoReconnect(true);
+  wifiManager.prepareForTransfer();
   started = server.begin();
   if (!started) {
     LOG_ERR("XFER", "Failed to start file transfer server");
@@ -29,7 +27,7 @@ void FileTransferScreen::onExit() {
 }
 
 void FileTransferScreen::loop() {
-  if (started && WiFi.status() == WL_CONNECTED) {
+  if (started && wifiManager.isConnected()) {
     server.handleClient();
   }
   if (input.wasReleased(MappedInput::Button::Back)) {
@@ -51,7 +49,7 @@ void FileTransferScreen::render() {
       snprintf(line, sizeof(line), "http://%s.local/", server.hostname().c_str());
       gfx.drawCenteredText(FONT_UI, gfx.height() / 2 - 20, line);
     }
-    snprintf(line, sizeof(line), "http://%s/", WiFi.localIP().toString().c_str());
+    snprintf(line, sizeof(line), "http://%s/", wifiManager.localIP().c_str());
     gfx.drawCenteredText(FONT_UI, gfx.height() / 2 + 20, line);
     gfx.drawCenteredText(FONT_UI, gfx.height() / 2 + 60, uiText::browserHint);
   }

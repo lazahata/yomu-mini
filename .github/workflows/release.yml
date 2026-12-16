@@ -22,8 +22,6 @@ jobs:
             asset: yomu-x4c.bin
     steps:
       - uses: actions/checkout@v6
-        with:
-          submodules: recursive
 
       - uses: actions/setup-python@v6
         with:
