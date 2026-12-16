@@ -5,6 +5,7 @@
 #include <Logging.h>
 
 #include <Arduino.h>
+#include <esp_heap_caps.h>
 #include <pngle.h>
 #include <tjpgd.h>
 
@@ -38,15 +39,124 @@ struct Heap {
   }
 };
 
+struct PsramBuf {
+  uint8_t* ptr = nullptr;
+  bool alloc(const size_t bytes) {
+    reset();
+    if (bytes == 0) {
+      return false;
+    }
+    // Temporary fitted grayscale frame (<= 384 KB) lives in PSRAM so internal DRAM stays clear.
+    ptr = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    return ptr != nullptr;
+  }
+  void reset() {
+    if (ptr) {
+      heap_caps_free(ptr);
+      ptr = nullptr;
+    }
+  }
+  ~PsramBuf() { reset(); }
+};
+
+// Parse JPEG APP1/Exif TIFF Orientation tag (0x0112). Returns 1..8 (1 = normal).
+uint8_t jpegExifOrientation(HalFile& image) {
+  uint8_t orient = 1;
+  uint8_t mag[2]{};
+  if (!image.seekSet(0) || image.read(mag, 2) != 2 || mag[0] != 0xFF || mag[1] != 0xD8) {
+    image.seekSet(0);
+    return 1;
+  }
+  for (int step = 0; step < 64; ++step) {
+    uint8_t one = 0;
+    if (image.read(&one, 1) != 1 || one != 0xFF) {
+      break;
+    }
+    do {
+      if (image.read(&one, 1) != 1) {
+        one = 0;
+        break;
+      }
+    } while (one == 0xFF);
+    const uint8_t marker = one;
+    if (marker == 0 || marker == 0xD9 || marker == 0xDA) {
+      break;
+    }
+    if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) {
+      continue;
+    }
+    uint8_t lb[2]{};
+    if (image.read(lb, 2) != 2) {
+      break;
+    }
+    const uint32_t segLen = (static_cast<uint32_t>(lb[0]) << 8) | lb[1];
+    if (segLen < 2) {
+      break;
+    }
+    const uint32_t payload = segLen - 2;
+    if (marker == 0xE1 && payload >= 14) {
+      const uint32_t readN = payload < 1024u ? payload : 1024u;
+      uint8_t buf[1024];
+      if (image.read(buf, readN) == static_cast<int>(readN) && memcmp(buf, "Exif\0\0", 6) == 0) {
+        const uint8_t* tiff = buf + 6;
+        const uint32_t tiffLen = readN - 6;
+        if (tiffLen >= 8 && ((tiff[0] == 'I' && tiff[1] == 'I') || (tiff[0] == 'M' && tiff[1] == 'M'))) {
+          const bool le = tiff[0] == 'I';
+          auto r16 = [&](const uint32_t off) -> uint16_t {
+            return le ? static_cast<uint16_t>(tiff[off] | (tiff[off + 1] << 8))
+                      : static_cast<uint16_t>((tiff[off] << 8) | tiff[off + 1]);
+          };
+          auto r32 = [&](const uint32_t off) -> uint32_t {
+            return le ? (static_cast<uint32_t>(tiff[off]) | (static_cast<uint32_t>(tiff[off + 1]) << 8) |
+                         (static_cast<uint32_t>(tiff[off + 2]) << 16) | (static_cast<uint32_t>(tiff[off + 3]) << 24))
+                      : ((static_cast<uint32_t>(tiff[off]) << 24) | (static_cast<uint32_t>(tiff[off + 1]) << 16) |
+                         (static_cast<uint32_t>(tiff[off + 2]) << 8) | static_cast<uint32_t>(tiff[off + 3]));
+          };
+          const uint32_t ifd = r32(4);
+          if (ifd + 2 <= tiffLen) {
+            const uint16_t entries = r16(ifd);
+            for (uint16_t i = 0; i < entries; ++i) {
+              const uint32_t e = ifd + 2u + static_cast<uint32_t>(i) * 12u;
+              if (e + 12u > tiffLen) {
+                break;
+              }
+              if (r16(e) == 0x0112u && r16(e + 2) == 3u && r32(e + 4) == 1u) {
+                const uint16_t v = r16(e + 8);
+                if (v >= 1 && v <= 8) {
+                  orient = static_cast<uint8_t>(v);
+                }
+                break;
+              }
+            }
+          }
+        }
+        break;
+      }
+      if (payload > readN && !image.seekCur(static_cast<int64_t>(payload - readN))) {
+        break;
+      }
+      continue;
+    }
+    if (!image.seekCur(static_cast<int64_t>(payload))) {
+      break;
+    }
+  }
+  image.seekSet(0);
+  return orient;
+}
+
 struct PageSink {
   HalFile* file = nullptr;
   uint16_t rowBytes = 0;
   uint16_t offX = 0;
   uint16_t fitY = 0;
+  uint16_t fitW = 0;
+  uint16_t fitH = 0;
   int16_t* errCur = nullptr;
   int16_t* errNext = nullptr;
   uint8_t* packed = nullptr;
   uint8_t* zeros = nullptr;
+  uint8_t* grayBuf = nullptr;  // optional PSRAM fitted gray frame for line-art vs photo decision
   uint16_t rows = 0;
   bool ok = true;
 };
@@ -79,12 +189,16 @@ struct RowScaler {
     if ((sink->rows & 15) == 0) {
       yield();
     }
-    memset(sink->packed, 0, sink->rowBytes);
-    ditherRow(dstRow, dstW, sink->errCur, sink->errNext, sink->packed, sink->offX);
-    if (sink->file->write(sink->packed, sink->rowBytes) != sink->rowBytes) {
-      sink->ok = false;
-      stopped = true;
-      return false;
+    if (sink->grayBuf) {
+      memcpy(sink->grayBuf + static_cast<size_t>(sink->rows) * dstW, dstRow, dstW);
+    } else {
+      memset(sink->packed, 0, sink->rowBytes);
+      ditherRow(dstRow, dstW, sink->errCur, sink->errNext, sink->packed, sink->offX);
+      if (sink->file->write(sink->packed, sink->rowBytes) != sink->rowBytes) {
+        sink->ok = false;
+        stopped = true;
+        return false;
+      }
     }
     ++sink->rows;
     ++nextDst;
@@ -148,6 +262,38 @@ bool writeZeros(HalFile& file, uint8_t* zeros, const uint16_t rowBytes, const ui
   return true;
 }
 
+// Binarize a buffered fitted grayscale frame to the 1-bit page file, picking
+// crisp coverage cut for line art and white-margin-safe Floyd–Steinberg for photos.
+bool flushGrayFrame(PageSink& sink, const uint16_t pageH) {
+  if (!sink.grayBuf || !sink.file || sink.fitW == 0 || sink.fitH == 0) {
+    return false;
+  }
+  const bool lineArt = isLineArtImage(sink.grayBuf, static_cast<size_t>(sink.fitW) * sink.fitH);
+  if (!writeZeros(*sink.file, sink.zeros, sink.rowBytes, sink.fitY)) {
+    return false;
+  }
+  if (!lineArt) {
+    memset(sink.errCur, 0, static_cast<size_t>(sink.fitW) * sizeof(int16_t));
+  }
+  for (uint16_t y = 0; y < sink.fitH; ++y) {
+    if ((y & 15) == 0) {
+      yield();
+    }
+    memset(sink.packed, 0, sink.rowBytes);
+    const uint8_t* row = sink.grayBuf + static_cast<size_t>(y) * sink.fitW;
+    if (lineArt) {
+      cutRow(row, sink.fitW, sink.packed, sink.offX);
+    } else {
+      ditherRow(row, sink.fitW, sink.errCur, sink.errNext, sink.packed, sink.offX);
+    }
+    if (sink.file->write(sink.packed, sink.rowBytes) != sink.rowBytes) {
+      return false;
+    }
+  }
+  const uint16_t bottom = static_cast<uint16_t>(pageH - sink.fitY - sink.fitH);
+  return writeZeros(*sink.file, sink.zeros, sink.rowBytes, bottom);
+}
+
 struct JpegDec {
   HalFile* file = nullptr;
   uint8_t* skip = nullptr;
@@ -157,6 +303,16 @@ struct JpegDec {
   uint16_t bandW = 0;
   uint32_t bandTop = 0;
   uint32_t bandFilled = 0;
+  // Oriented accumulation path when EXIF orientation != 1.
+  uint8_t orient = 1;
+  uint16_t rawW = 0;
+  uint16_t rawH = 0;
+  uint16_t oriW = 0;
+  uint16_t oriH = 0;
+  uint16_t dstW = 0;
+  uint16_t dstH = 0;
+  uint16_t* oriSums = nullptr;
+  uint8_t* oriCounts = nullptr;
 
   void flush(const uint32_t upTo) {
     while (bandTop < upTo && !scaler.stopped) {
@@ -187,6 +343,55 @@ size_t jpegInput(JDEC* jd, uint8_t* buf, const size_t len) {
 
 int jpegOutput(JDEC* jd, void* bitmap, JRECT* rect) {
   auto* dec = static_cast<JpegDec*>(jd->device);
+  if (dec->oriSums && dec->oriCounts) {
+    const auto* src = static_cast<const uint8_t*>(bitmap);
+    const uint16_t rw = static_cast<uint16_t>(rect->right - rect->left + 1);
+    for (uint16_t y = rect->top; y <= rect->bottom; ++y) {
+      for (uint16_t x = rect->left; x <= rect->right; ++x) {
+        const uint8_t v = src[static_cast<size_t>(y - rect->top) * rw + (x - rect->left)];
+        uint32_t ox = x;
+        uint32_t oy = y;
+        switch (dec->orient) {
+          case 2:
+            ox = dec->rawW - 1u - x;
+            break;
+          case 3:
+            ox = dec->rawW - 1u - x;
+            oy = dec->rawH - 1u - y;
+            break;
+          case 4:
+            oy = dec->rawH - 1u - y;
+            break;
+          case 5:
+            ox = y;
+            oy = x;
+            break;
+          case 6:
+            ox = dec->rawH - 1u - y;
+            oy = x;
+            break;
+          case 7:
+            ox = dec->rawH - 1u - y;
+            oy = dec->rawW - 1u - x;
+            break;
+          case 8:
+            ox = y;
+            oy = dec->rawW - 1u - x;
+            break;
+          default:
+            break;
+        }
+        const uint32_t dx = static_cast<uint64_t>(ox) * dec->dstW / dec->oriW;
+        const uint32_t dy = static_cast<uint64_t>(oy) * dec->dstH / dec->oriH;
+        const size_t idx = static_cast<size_t>(dy) * dec->dstW + dx;
+        if (dec->oriCounts[idx] < 255) {
+          dec->oriSums[idx] = static_cast<uint16_t>(dec->oriSums[idx] + v);
+          ++dec->oriCounts[idx];
+        }
+      }
+    }
+    return 1;
+  }
   if (dec->scaler.stopped) {
     return 0;
   }
@@ -211,6 +416,7 @@ uint8_t rgbaToGray(const uint8_t rgba[4]) {
 struct PngDec {
   Heap* heap = nullptr;
   PageSink* sink = nullptr;
+  PsramBuf* grayHold = nullptr;
   RowScaler scaler;
   uint8_t* srcRow = nullptr;
   uint16_t pageW = 0;
@@ -274,6 +480,11 @@ void pngOnInit(pngle_t* png, uint32_t w, uint32_t h) {
   }
   dec->sink->offX = fit.x;
   dec->sink->fitY = fit.y;
+  dec->sink->fitW = fit.w;
+  dec->sink->fitH = fit.h;
+  if (dec->grayHold && dec->grayHold->alloc(static_cast<size_t>(fit.w) * fit.h)) {
+    dec->sink->grayBuf = dec->grayHold->ptr;
+  }
   dec->scaler.srcW = static_cast<uint16_t>(w);
   dec->scaler.srcH = static_cast<uint16_t>(h);
   dec->scaler.dstW = fit.w;
@@ -285,7 +496,7 @@ void pngOnInit(pngle_t* png, uint32_t w, uint32_t h) {
     return;
   }
   memset(dec->srcRow, 0xFF, w);
-  if (!writeZeros(*dec->sink->file, dec->sink->zeros, dec->sink->rowBytes, fit.y)) {
+  if (!dec->sink->grayBuf && !writeZeros(*dec->sink->file, dec->sink->zeros, dec->sink->rowBytes, fit.y)) {
     dec->failed = true;
     return;
   }
@@ -371,6 +582,11 @@ bool imagePixelSize(HalFile& image, uint16_t& w, uint16_t& h) {
       if (!image.seekCur(len - 2)) {
         break;
       }
+    }
+    if (ok && jpegExifOrientation(image) >= 5) {
+      const uint16_t tmp = w;
+      w = h;
+      h = tmp;
     }
   }
   image.seekSet(0);
@@ -458,6 +674,7 @@ uint16_t PictureWriter::addJpeg(HalFile& image) {
   if (!ready() || n >= kMaxPictures) {
     return 0;
   }
+  const uint8_t orient = jpegExifOrientation(image);
   Heap heap;
   auto* work = static_cast<uint8_t*>(heap.take(8 * 1024));
   auto* skip = static_cast<uint8_t*>(heap.take(1024));
@@ -467,14 +684,18 @@ uint16_t PictureWriter::addJpeg(HalFile& image) {
   JpegDec dec;
   dec.file = &image;
   dec.skip = skip;
+  dec.orient = orient;
   JDEC jd;
   const JRESULT prep = jd_prepare(&jd, jpegInput, work, 8 * 1024, &dec);
   if (prep != JDR_OK) {
     LOG_INF("PIC", "jpeg prepare %d", static_cast<int>(prep));
     return 0;
   }
+  const bool swapped = orient >= 5;
+  const uint16_t checkW = swapped ? pageH : pageW;
+  const uint16_t checkH = swapped ? pageW : pageH;
   uint8_t scale = 0;
-  while (scale < 3 && (jd.width >> (scale + 1)) >= pageW && (jd.height >> (scale + 1)) >= pageH) {
+  while (scale < 3 && (jd.width >> (scale + 1)) >= checkW && (jd.height >> (scale + 1)) >= checkH) {
     ++scale;
   }
   const uint16_t srcW = static_cast<uint16_t>(jd.width >> scale);
@@ -483,7 +704,9 @@ uint16_t PictureWriter::addJpeg(HalFile& image) {
     LOG_INF("PIC", "jpeg skip %ux%u scale %u", jd.width, jd.height, scale);
     return 0;
   }
-  const FitBox fit = containFit(srcW, srcH, pageW, pageH);
+  const uint16_t oriW = swapped ? srcH : srcW;
+  const uint16_t oriH = swapped ? srcW : srcH;
+  const FitBox fit = containFit(oriW, oriH, pageW, pageH);
   if (fit.w == 0 || fit.h == 0) {
     return 0;
   }
@@ -492,6 +715,8 @@ uint16_t PictureWriter::addJpeg(HalFile& image) {
   sink.rowBytes = rowBytes;
   sink.offX = fit.x;
   sink.fitY = fit.y;
+  sink.fitW = fit.w;
+  sink.fitH = fit.h;
   sink.packed = static_cast<uint8_t*>(heap.take(rowBytes));
   sink.zeros = static_cast<uint8_t*>(heap.take(rowBytes));
   if (!sink.packed || !sink.zeros) {
@@ -501,6 +726,45 @@ uint16_t PictureWriter::addJpeg(HalFile& image) {
   if (!allocSink(sink, heap, fit.w)) {
     return 0;
   }
+
+  PsramBuf grayHold;
+  const size_t pixels = static_cast<size_t>(fit.w) * fit.h;
+  if (orient != 1) {
+    PsramBuf sumHold;
+    PsramBuf cntHold;
+    if (sumHold.alloc(pixels * sizeof(uint16_t)) && cntHold.alloc(pixels)) {
+      memset(sumHold.ptr, 0, pixels * sizeof(uint16_t));
+      memset(cntHold.ptr, 0, pixels);
+      dec.rawW = srcW;
+      dec.rawH = srcH;
+      dec.oriW = oriW;
+      dec.oriH = oriH;
+      dec.dstW = fit.w;
+      dec.dstH = fit.h;
+      dec.oriSums = reinterpret_cast<uint16_t*>(sumHold.ptr);
+      dec.oriCounts = cntHold.ptr;
+      const JRESULT jr = jd_decomp(&jd, jpegOutput, scale);
+      if (dec.ioError || jr != JDR_OK || !grayHold.alloc(pixels) || !seekSlot()) {
+        LOG_INF("PIC", "jpeg orient %u decode %d", orient, static_cast<int>(jr));
+        return 0;
+      }
+      for (size_t i = 0; i < pixels; ++i) {
+        grayHold.ptr[i] = dec.oriCounts[i] != 0 ? static_cast<uint8_t>(dec.oriSums[i] / dec.oriCounts[i]) : 0xFF;
+      }
+      sumHold.reset();
+      cntHold.reset();
+      sink.grayBuf = grayHold.ptr;
+      if (!flushGrayFrame(sink, pageH)) {
+        return 0;
+      }
+      return commit(oriW, oriH);
+    }
+    // If PSRAM was unavailable for oriented accumulation, fall through to unrotated streaming.
+  }
+
+  if (grayHold.alloc(pixels)) {
+    sink.grayBuf = grayHold.ptr;
+  }
   dec.scaler.srcW = srcW;
   dec.scaler.srcH = srcH;
   dec.scaler.dstW = fit.w;
@@ -508,7 +772,10 @@ uint16_t PictureWriter::addJpeg(HalFile& image) {
   dec.scaler.sink = &sink;
   dec.bandW = srcW;
   dec.band = static_cast<uint8_t*>(heap.take(static_cast<size_t>(srcW) * kBandRows));
-  if (!dec.band || !allocScaler(dec.scaler, heap) || !seekSlot() || !writeZeroRows(sink.zeros, fit.y)) {
+  if (!dec.band || !allocScaler(dec.scaler, heap) || !seekSlot()) {
+    return 0;
+  }
+  if (!sink.grayBuf && !writeZeroRows(sink.zeros, fit.y)) {
     return 0;
   }
   const JRESULT jr = jd_decomp(&jd, jpegOutput, scale);
@@ -519,7 +786,11 @@ uint16_t PictureWriter::addJpeg(HalFile& image) {
     LOG_INF("PIC", "jpeg decode %d rows %u/%u", static_cast<int>(jr), sink.rows, fit.h);
     return 0;
   }
-  if (!writeZeroRows(sink.zeros, static_cast<uint16_t>(pageH - fit.y - fit.h))) {
+  if (sink.grayBuf) {
+    if (!flushGrayFrame(sink, pageH)) {
+      return 0;
+    }
+  } else if (!writeZeroRows(sink.zeros, static_cast<uint16_t>(pageH - fit.y - fit.h))) {
     return 0;
   }
   return commit(srcW, srcH);
@@ -540,9 +811,11 @@ uint16_t PictureWriter::addPng(HalFile& image) {
     return 0;
   }
   memset(sink.zeros, 0, rowBytes);
+  PsramBuf grayHold;
   PngDec dec;
   dec.heap = &heap;
   dec.sink = &sink;
+  dec.grayHold = &grayHold;
   dec.pageW = pageW;
   dec.pageH = pageH;
   PngHold hold;
@@ -586,9 +859,15 @@ uint16_t PictureWriter::addPng(HalFile& image) {
     LOG_INF("PIC", "png skip interlace=%d rows=%u", dec.unsupported ? 1 : 0, sink.rows);
     return 0;
   }
-  const uint16_t bottom = static_cast<uint16_t>(pageH - sink.fitY - dec.scaler.dstH);
-  if (!writeZeroRows(sink.zeros, bottom)) {
-    return 0;
+  if (sink.grayBuf) {
+    if (!flushGrayFrame(sink, pageH)) {
+      return 0;
+    }
+  } else {
+    const uint16_t bottom = static_cast<uint16_t>(pageH - sink.fitY - dec.scaler.dstH);
+    if (!writeZeroRows(sink.zeros, bottom)) {
+      return 0;
+    }
   }
   return commit(dec.scaler.srcW, dec.scaler.srcH);
 }

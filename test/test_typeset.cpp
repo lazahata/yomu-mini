@@ -224,6 +224,73 @@ void testPictureDither() {
   check(packed[0] == 0x30, "1-bit Floyd-Steinberg ditherRow");
   const ts::FitBox fit = ts::containFit(100, 100, 480, 800);
   check(fit.w == 100 && fit.h == 100 && fit.x == 190 && fit.y == 350, "containFit centers small image");
+
+  // White-margin protection: mid-gray photo pixel beside pure white (255) margin
+  // must not leak error speckles into the white margin.
+  {
+    int16_t c[8]{};
+    int16_t nx[8]{};
+    uint8_t row[8] = {150, 150, 150, 150, 255, 255, 255, 255};
+    uint8_t out[1]{};
+    ts::ditherRow(row, 8, c, nx, out, 0);
+    check((out[0] & 0x0Fu) == 0, "white margin pixels stay free of dithering speckles");
+    // Next row of pure white margin must also stay spotless despite carried error.
+    uint8_t whiteRow[8] = {255, 255, 255, 255, 255, 255, 255, 255};
+    out[0] = 0;
+    ts::ditherRow(whiteRow, 8, c, nx, out, 0);
+    check(out[0] == 0, "pure white row below photo stays spotless");
+  }
+
+  // Line-art classification + 0.32 coverage cutRow (white <= 173 -> ink).
+  {
+    uint8_t lineArt[32];
+    std::memset(lineArt, 255, sizeof(lineArt));
+    lineArt[0] = 0;
+    lineArt[1] = 173;  // just at 0.32 coverage cut -> ink
+    lineArt[2] = 174;  // just above cut -> white
+    check(ts::isLineArtImage(lineArt, sizeof(lineArt)), "mostly B/W image classified as line art");
+    uint8_t cutOut[4]{};
+    ts::cutRow(lineArt, 8, cutOut, 0);
+    check(cutOut[0] == 0xC0u, "cutRow thresholds at 173");
+
+    uint8_t photo[32];
+    std::memset(photo, 150, sizeof(photo));
+    check(!ts::isLineArtImage(photo, sizeof(photo)), "mid-gray image classified as photo");
+  }
+
+  // JPEG EXIF orientation 6 (90° CW): raw 40x20 reports oriented size 20x40.
+  {
+    const uint8_t jpeg[] = {
+        0xFF, 0xD8,              // SOI
+        0xFF, 0xE1, 0x00, 0x22,  // APP1, length 34 (2 + 32)
+        'E',  'x',  'i',  'f',  0x00, 0x00,
+        'M',  'M',  0x00, 0x2A,  // big-endian TIFF
+        0x00, 0x00, 0x00, 0x08,  // IFD0 offset = 8
+        0x00, 0x01,              // 1 entry
+        0x01, 0x12,              // tag 0x0112 (Orientation)
+        0x00, 0x03,              // type SHORT
+        0x00, 0x00, 0x00, 0x01,  // count 1
+        0x00, 0x06, 0x00, 0x00,  // value 6 (90° CW)
+        0x00, 0x00, 0x00, 0x00,  // next IFD
+        0xFF, 0xC0, 0x00, 0x0B,  // SOF0
+        0x08,                    // 8-bit precision
+        0x00, 0x14,              // height = 20
+        0x00, 0x28,              // width = 40
+        0x01, 0x01, 0x11, 0x00,  // 1 component
+        0xFF, 0xD9,              // EOI
+    };
+    const char* path = "/.yomu/test_exif.jpg";
+    HalFile f;
+    check(Storage.openFileForWrite("T", path, f), "write exif jpeg");
+    f.write(jpeg, sizeof(jpeg));
+    f.close();
+    check(Storage.openFileForRead("T", path, f), "read exif jpeg");
+    uint16_t w = 0;
+    uint16_t h = 0;
+    check(ts::imagePixelSize(f, w, h) && w == 20 && h == 40, "EXIF orientation 6 swaps 40x20 -> 20x40");
+    f.close();
+    Storage.remove(path);
+  }
 }
 
 // Build a minimal valid uncompressed PalmDOC MOBI file and verify MobiBook::open & ingest.
