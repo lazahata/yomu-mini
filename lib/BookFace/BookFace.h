@@ -34,6 +34,7 @@ class BookFace {
   uint8_t emPx() const;
   uint8_t rubyEmPx() const;
   uint16_t glyphId(uint32_t cp) const;
+  uint16_t vertGlyphId(uint16_t gid) const;
   void prewarm(const uint16_t* bodyIds, uint16_t count, bool ruby);
   void setSdReads(bool allow);
   bool probe(uint16_t bodyId, bool ruby, SlotProbe& out) const;

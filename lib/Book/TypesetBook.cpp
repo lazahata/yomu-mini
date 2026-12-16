@@ -1014,26 +1014,33 @@ bool TypesetBook::layoutPage(const uint32_t pageIndex) {
   uint16_t nGids = 0;
   const bool haveGothic = gothic.loaded();
   for (uint16_t i = 0; i < loadedCount; ++i) {
-    const bool useGothic = haveGothic && (loadedGlyphs[i].flags & ts::kRunGothic) != 0;
+    const ts::GlyphRun& g = loadedGlyphs[i];
+    const bool vert = !ts::runRubyAbove(g);
+    const bool useVert = vert && !ts::runRotate90(g);
+    const bool useGothic = haveGothic && (g.flags & ts::kRunGothic) != 0;
     if (useGothic) {
-      const uint16_t gid = gothic.glyphId(loadedGlyphs[i].cp);
+      uint16_t gid = gothic.glyphId(g.cp);
       if (gid != 0xFFFF && nGids < ts::PageLayouter::kMaxGlyphs) {
+        if (useVert) gid = gothic.vertGlyphId(gid);
         gIds[nGids++] = gid;
       } else {
-        const uint16_t id = font.glyphId(loadedGlyphs[i].cp);
+        uint16_t id = font.glyphId(g.cp);
         if (id != 0xFFFF && nIds < ts::PageLayouter::kMaxGlyphs) {
+          if (useVert) id = font.vertGlyphId(id);
           ids[nIds++] = id;
         }
       }
     } else {
-      const uint16_t id = font.glyphId(loadedGlyphs[i].cp);
+      uint16_t id = font.glyphId(g.cp);
       if (id != 0xFFFF && nIds < ts::PageLayouter::kMaxGlyphs) {
+        if (useVert) id = font.vertGlyphId(id);
         ids[nIds++] = id;
       }
     }
-    for (uint8_t r = 0; r < loadedGlyphs[i].rubyCount && nIds < ts::PageLayouter::kMaxGlyphs; ++r) {
-      const uint16_t rid = font.glyphId(loadedGlyphs[i].ruby[r]);
+    for (uint8_t r = 0; r < g.rubyCount && nIds < ts::PageLayouter::kMaxGlyphs; ++r) {
+      uint16_t rid = font.glyphId(g.ruby[r]);
       if (rid != 0xFFFF) {
+        if (vert && !ts::runTcy(g)) rid = font.vertGlyphId(rid);
         ids[nIds++] = rid;
       }
     }

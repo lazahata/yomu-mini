@@ -65,6 +65,10 @@ uint16_t BookFace::glyphId(const uint32_t cp) const {
   return raster ? raster->glyphId(cp) : 0xFFFF;
 }
 
+uint16_t BookFace::vertGlyphId(const uint16_t gid) const {
+  return raster ? raster->vertGlyphId(gid) : gid;
+}
+
 void BookFace::prewarm(const uint16_t* bodyIds, const uint16_t count, const bool ruby) {
   if (raster) {
     raster->prewarm(bodyIds, count, ruby);

@@ -18,7 +18,9 @@ namespace {
 // Larger faces stream. `glyf` stays on the card; the other tables are cached.
 constexpr uint32_t kResidentMax = 2 * 1024 * 1024;
 constexpr uint32_t kCacheBudget = 1024 * 1024;
-constexpr uint32_t kInkThreshold = 1;
+// 0.32 coverage cut (82/255): preserves thin Mincho hairlines while keeping
+// dense kanji interior counters open on the 1-bit panel.
+constexpr uint8_t kInkThreshold = 82;
 constexpr int kMaxSfntTables = 64;
 
 uint32_t tag4(const char a, const char b, const char c, const char d) {
@@ -76,8 +78,8 @@ bool skipTable(const uint32_t tag) {
 }
 constexpr uint16_t kMaxCached = 4096;
 
-// FreeType mono coverage is 0 or 255. A lit pixel is black.
-uint8_t quantize(const uint8_t coverage) { return coverage != 0 ? 1 : 0; }
+// Smooth FreeType coverage (0..255) quantized at kInkThreshold into 1-bit ink.
+uint8_t quantize(const uint8_t coverage) { return coverage >= kInkThreshold ? 1 : 0; }
 
 unsigned rowBytesOf(const unsigned em) { return (em + 7u) / 8u; }
 
@@ -614,7 +616,7 @@ bool ReadFace::initFaces() {
   lastOpenOom = false;
   freeink::font::FtFont::RenderOptions options;
   options.hinting = freeink::font::FtFont::HintingMode::Auto;
-  options.monochrome = true;
+  options.monochrome = false;
   options.stemDarkening = true;
   auto openFace = [&](freeink::font::FtFont& face, const uint16_t px) {
     const bool useStream = streamed || ttcHeaderLen > 0;
@@ -763,7 +765,7 @@ bool ReadFace::rasterizeSlot(const uint16_t bodyId, const bool ruby, uint8_t* de
   }
   freeink::font::FtFont::RenderOptions options;
   options.hinting = freeink::font::FtFont::HintingMode::Auto;
-  options.monochrome = true;
+  options.monochrome = false;
   options.stemDarkening = true;
   options.embolden26_6 = bold ? static_cast<int32_t>(em) * 4 : 0;
   face.setRenderOptions(options);
@@ -827,7 +829,7 @@ bool ReadFace::probe(const uint16_t bodyId, const bool ruby, SlotProbe& out) con
   uint16_t ink = 0;
   for (int y = 0; y < em; ++y) {
     for (int x = 0; x < em; ++x) {
-      if (pixelAt(slot, em, x, y) >= kInkThreshold) {
+      if (pixelAt(slot, em, x, y) != 0) {
         ++ink;
       }
     }
@@ -1032,7 +1034,7 @@ bool ReadFace::blitBox(Gfx& gfx, const int x, const int y, const uint16_t bodyId
       bool ink = false;
       for (int sy = y0; sy < y1 && !ink; ++sy) {
         for (int sx = x0; sx < x1; ++sx) {
-          if (pixelAt(slot, em, sx, sy) >= kInkThreshold) {
+          if (pixelAt(slot, em, sx, sy) != 0) {
             ink = true;
             break;
           }
@@ -1061,7 +1063,7 @@ bool ReadFace::blitUi(Gfx& gfx, const int x, const int y, const uint16_t bodyId,
   if (size == static_cast<int>(em)) {
     for (int gy = 0; gy < em; ++gy) {
       for (int gx = 0; gx < em; ++gx) {
-        if (pixelAt(slot, em, gx, gy) >= kInkThreshold) {
+        if (pixelAt(slot, em, gx, gy) != 0) {
           gfx.drawPixel(x + gx, y + gy, black);
         }
       }
@@ -1077,7 +1079,7 @@ bool ReadFace::blitUi(Gfx& gfx, const int x, const int y, const uint16_t bodyId,
       bool ink = false;
       for (int sy = y0; sy < y1 && !ink; ++sy) {
         for (int sx = x0; sx < x1; ++sx) {
-          if (pixelAt(slot, em, sx, sy) >= kInkThreshold) {
+          if (pixelAt(slot, em, sx, sy) != 0) {
             ink = true;
             break;
           }
@@ -1580,7 +1582,7 @@ bool ReadFace::blitCell(Gfx& gfx, const int x, const int y, const int cellW, con
 
   freeink::font::FtFont::RenderOptions options;
   options.hinting = freeink::font::FtFont::HintingMode::Auto;
-  options.monochrome = true;
+  options.monochrome = false;
   options.stemDarkening = true;
   options.embolden26_6 = bold ? px * 4 : 0;
   bodyFace.setRenderOptions(options);
@@ -1594,27 +1596,8 @@ bool ReadFace::blitCell(Gfx& gfx, const int x, const int y, const int cellW, con
   }
 
   const uint8_t* bits = glyph->pixels;
-  int bw = glyph->width;
-  int bh = glyph->height;
-  uint8_t* turned = nullptr;
-  if (rotate90 && !slide && bw > 0 && bh > 0 && bw <= 128 && bh <= 128) {
-    const int rw = bh;
-    const int rh = bw;
-    turned = static_cast<uint8_t*>(cacheAlloc(static_cast<size_t>(rw) * static_cast<size_t>(rh)));
-    if (turned) {
-      memset(turned, 0, static_cast<size_t>(rw) * static_cast<size_t>(rh));
-      for (int gy = 0; gy < bh; ++gy) {
-        for (int gx = 0; gx < bw; ++gx) {
-          const int nx = bh - 1 - gy;
-          const int ny = gx;
-          turned[ny * rw + nx] = bits[gy * bw + gx];
-        }
-      }
-      bits = turned;
-      bw = rw;
-      bh = rh;
-    }
-  }
+  const int bw = glyph->width;
+  const int bh = glyph->height;
 
   auto stamp = [&](const int ox, const int oy) {
     for (int gy = 0; gy < bh; ++gy) {
@@ -1636,10 +1619,49 @@ bool ReadFace::blitCell(Gfx& gfx, const int x, const int y, const int cellW, con
     }
   };
 
-  const bool center = !slide && (yakumono || rotate90 || turned || (cellW == px && cellH == px));
+  // 90° CW rotated vertical Latin: align on a shared baseline so descenders
+  // (e.g. 'p') extend left (-x) and '.' sits on the baseline with 'a'.
+  if (rotate90 && !slide) {
+    int ascent = haveLm ? static_cast<int>(lm.ascender26_6 >> 6) : 0;
+    int descent = haveLm ? static_cast<int>(-(lm.descender26_6 >> 6)) : 0;
+    if (ascent < 0) ascent = 0;
+    if (descent < 0) descent = 0;
+    int ux0 = 0;
+    int uy0 = 0;
+    if (haveLm && ascent + descent > 0) {
+      const int pad = (cellW - (ascent + descent)) / 2;
+      const int baseline = cellW - descent - pad;
+      const int adv = glyph->advance > 0 ? glyph->advance : px;
+      const int penX = (cellH - adv) / 2;
+      ux0 = penX + glyph->xoff;
+      uy0 = baseline + glyph->yoff;
+    } else {
+      ux0 = (cellH - bw) / 2;
+      uy0 = (cellW - bh) / 2;
+    }
+    for (int gy = 0; gy < bh; ++gy) {
+      const int dx = cellW - 1 - (uy0 + gy);
+      if (dx < 0 || dx >= cellW) {
+        continue;
+      }
+      const uint8_t* row = bits + static_cast<size_t>(gy) * static_cast<size_t>(bw);
+      for (int gx = 0; gx < bw; ++gx) {
+        const int dy = ux0 + gx;
+        if (dy < 0 || dy >= cellH) {
+          continue;
+        }
+        if (quantize(row[gx]) == 0) {
+          continue;
+        }
+        gfx.drawPixel(x + dx, y + dy, true);
+      }
+    }
+    return true;
+  }
+
+  const bool center = !slide && (yakumono || (cellW == px && cellH == px));
   if (center || !haveLm) {
     stamp((cellW - bw) / 2, (cellH - bh) / 2);
-    heap_caps_free(turned);
     return true;
   }
 
@@ -1653,7 +1675,6 @@ bool ReadFace::blitCell(Gfx& gfx, const int x, const int y, const int cellW, con
   }
   if (ascent + descent <= 0) {
     stamp((cellW - bw) / 2, (cellH - bh) / 2);
-    heap_caps_free(turned);
     return true;
   }
   const int boxW = slide ? px : cellW;
@@ -1671,6 +1692,5 @@ bool ReadFace::blitCell(Gfx& gfx, const int x, const int y, const int cellW, con
   int adv = glyph->advance > 0 ? glyph->advance : px;
   const int penX = (boxW - adv) / 2;
   stamp(penX + glyph->xoff, baseline + glyph->yoff);
-  heap_caps_free(turned);
   return true;
 }

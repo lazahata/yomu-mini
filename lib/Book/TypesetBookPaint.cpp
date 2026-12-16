@@ -242,30 +242,30 @@ int cssThick(const ts::GlyphRun& g, const int bodyEm) {
   return thick;
 }
 
-// 1-bit ordered Bayer 4x4 stipple for CSS background shading. Density caps at
-// 4/16 (25%) so black kanji painted over a shaded box stay legible on 1-bit e-ink.
+// 1-bit ordered Bayer 8x8 stipple for CSS background shading (網掛け).
+// 64 smooth levels capped at 16/64 (25%) so black kanji painted over a shaded
+// box stay legible on the 1-bit e-ink panel.
 void fillShade(Gfx& gfx, const int x, const int y, const int rw, const int rh, const uint8_t shade) {
   if (rw <= 0 || rh <= 0 || shade < 2 || shade >= 250) {
     return;
   }
-  static constexpr uint8_t kBayer4[4][4] = {
-      {0, 8, 2, 10},
-      {12, 4, 14, 6},
-      {3, 11, 1, 9},
-      {15, 7, 13, 5},
+  static constexpr uint8_t kBayer8[8][8] = {
+      {0, 32, 8, 40, 2, 34, 10, 42},  {48, 16, 56, 24, 50, 18, 58, 26}, {12, 44, 4, 36, 14, 46, 6, 38},
+      {60, 28, 52, 20, 62, 30, 54, 22}, {3, 35, 11, 43, 1, 33, 9, 41},   {51, 19, 59, 27, 49, 17, 57, 25},
+      {15, 47, 7, 39, 13, 45, 5, 37},   {63, 31, 55, 23, 61, 29, 53, 21},
   };
   const int dark = 255 - static_cast<int>(shade);
-  int level = (dark * 16 + 127) / 255;
+  int level = (dark * 64 + 127) / 255;
   if (level < 1) {
     level = 1;
   }
-  if (level > 4) {
-    level = 4;
+  if (level > 16) {
+    level = 16;
   }
   for (int py = y; py < y + rh; ++py) {
-    const uint8_t* row = kBayer4[py & 3];
+    const uint8_t* row = kBayer8[py & 7];
     for (int px = x; px < x + rw; ++px) {
-      if (row[px & 3] < level) {
+      if (row[px & 7] < level) {
         gfx.drawPixel(px, py, true);
       }
     }
@@ -522,9 +522,10 @@ void TypesetBook::paint(Gfx& gfx) {
       if (id != 0xFFFF) {
         const bool bold = (g.flags & ts::kRunBold) != 0;
         const bool half = (g.flags & ts::kRunHalfCell) != 0;
+        const bool rot90 = ts::runRotate90(g);
         const int face = g.size > 0 ? static_cast<int>(g.size) : em;
         const bool proportional = adv != face;
-        if (half || bold || face != em || proportional) {
+        if (half || bold || rot90 || face != em || proportional) {
           int cellW = vert ? face : adv;
           int cellH = vert ? adv : face;
           if (cellW < 1) {
@@ -533,10 +534,10 @@ void TypesetBook::paint(Gfx& gfx) {
           if (cellH < 1) {
             cellH = 1;
           }
-          used->blitCell(gfx, g.x, g.y, cellW, cellH, id, face, vert, bold, ts::runRotate90(g),
-                         ts::kinsokuYakumono(g.cp));
+          used->blitCell(gfx, g.x, g.y, cellW, cellH, id, face, vert, bold, rot90, ts::kinsokuYakumono(g.cp));
         } else {
-          used->blit(gfx, g.x, g.y, id, false, ts::runRotate90(g));
+          const uint16_t drawId = vert ? used->vertGlyphId(id) : id;
+          used->blit(gfx, g.x, g.y, drawId, false, false);
         }
       }
     }
@@ -638,7 +639,8 @@ void TypesetBook::paint(Gfx& gfx) {
       const int at = along.start + r * along.pitch;
       const int rx = vert ? g.x + em + beside : at;
       const int ry = vert ? at : g.y - rubyEm - beside;
-      font.blit(gfx, rx, ry, rid, true, false);
+      const uint16_t drawRid = vert ? font.vertGlyphId(rid) : rid;
+      font.blit(gfx, rx, ry, drawRid, true, false);
     }
   }
   paintBoxes(gfx, loadedGlyphs, loadedCount, em);

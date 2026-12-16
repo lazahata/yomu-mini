@@ -44,6 +44,7 @@ class ReadFace {
 
   // Unicode → FreeType glyph id. 0xFFFF = missing.
   uint16_t glyphId(uint32_t cp) const;
+  uint16_t vertGlyphId(uint16_t gid) const { return vertOf(gid); }
   bool hasGlyph(const uint32_t cp) const { return glyphId(cp) != 0xFFFF; }
 
   // Every body glyph can be drawn at ruby size. 0xFFFF when ruby is off.
