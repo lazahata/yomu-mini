@@ -12,7 +12,6 @@ class Gfx;
 // rasterized on device.
 class BookFace {
  public:
-  using Plane = ReadFace::Plane;
   using SlotProbe = ReadFace::SlotProbe;
   using CacheStats = ReadFace::CacheStats;
 
@@ -41,10 +40,10 @@ class BookFace {
   CacheStats cacheStats() const;
   int16_t advancePx(uint32_t cp, int px);
 
-  bool blit(Gfx& gfx, int x, int y, uint16_t bodyId, bool ruby, bool rotate90, Plane plane);
+  bool blit(Gfx& gfx, int x, int y, uint16_t bodyId, bool ruby, bool rotate90);
   bool blitCell(Gfx& gfx, int x, int y, int cellW, int cellH, uint16_t bodyId, int px, bool vertical, bool bold,
-                bool rotate90, bool yakumono, Plane plane);
-  bool blitBox(Gfx& gfx, int x, int y, uint16_t bodyId, int size, Plane plane);
+                bool rotate90, bool yakumono);
+  bool blitBox(Gfx& gfx, int x, int y, uint16_t bodyId, int size);
   int drawUtf8(Gfx& gfx, int fontId, int x, int y, const char* text, bool black, int maxX = 0);
 
   // Eight hex chars. Page indexes are per face, because advances differ.

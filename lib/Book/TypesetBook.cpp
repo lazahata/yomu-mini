@@ -524,7 +524,6 @@ void TypesetBook::close() {
   loadedCount = 0;
   loadedPicture = 0;
   pictureBits = nullptr;
-  cleanupPending = false;
   ScratchHeap::reserve(BoardConfig::ACTIVE.displayWidth, BoardConfig::ACTIVE.displayHeight);
 }
 

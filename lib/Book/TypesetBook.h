@@ -55,7 +55,6 @@ class TypesetBook {
 
   bool drawPage(Gfx& gfx, uint32_t pageIndex, int& pagesUntilFullRefresh, int refreshFrequency);
   void prefetchForward(uint32_t fromPageIndex);
-  void flushPendingCleanup(Gfx& gfx);
 
   static bool hasBookExt(const char* path);
 
@@ -122,7 +121,6 @@ class TypesetBook {
   uint32_t indexedAtom = 4;
   uint32_t atomBytes = 0;
   uint32_t showPage = 0;
-  bool cleanupPending = false;
   uint32_t loadedPage = 0xFFFFFFFFu;
   ts::GlyphRun loadedGlyphs[ts::PageLayouter::kMaxGlyphs]{};
   uint16_t loadedCount = 0;
@@ -170,7 +168,7 @@ class TypesetBook {
   // Fill in-memory picture size before feed. The atom file stores only the id.
   void preparePicture(ts::Atom& atom) const;
   bool layoutPage(uint32_t pageIndex);
-  void paint(Gfx& gfx, ReadFace::Plane plane);
+  void paint(Gfx& gfx);
   void logPaintedGlyphs(Gfx& gfx, uint32_t pageIndex) const;
   void indexPath(char* out, size_t outSize) const;
   void chapterPath(char* out, size_t outSize) const;

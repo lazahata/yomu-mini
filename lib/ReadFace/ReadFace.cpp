@@ -103,11 +103,6 @@ void putPixel(uint8_t* slot, const uint8_t em, const int x, const int y, const u
   b = static_cast<uint8_t>(b | (0x80u >> (static_cast<unsigned>(x) & 7u)));
 }
 
-// 0 paper, 1 black. Gray planes stay clear.
-bool planeKeep(const uint8_t v, const ReadFace::Plane plane) {
-  return plane == ReadFace::Plane::Ink && v >= kInkThreshold;
-}
-
 void paintRowBits(uint8_t* row, const int rowBits, int x, const uint8_t* src, int nBits, const bool black) {
   int s = 0;
   if (x < 0) {
@@ -146,11 +141,8 @@ void paintRowBits(uint8_t* row, const int rowBits, int x, const uint8_t* src, in
   }
 }
 
-void fillRowMask(uint8_t* mask, const uint8_t* src, const uint8_t em, const int rowBytes, const ReadFace::Plane plane) {
+void fillRowMask(uint8_t* mask, const uint8_t* src, const uint8_t em, const int rowBytes) {
   memset(mask, 0, 8);
-  if (plane != ReadFace::Plane::Ink) {
-    return;
-  }
   int gx = 0;
   for (int b = 0; b < rowBytes && gx < em; ++b) {
     const uint8_t s = src[b];
@@ -959,7 +951,7 @@ void ReadFace::prewarm(const uint16_t* bodyIds, const uint16_t count, const bool
 }
 
 bool ReadFace::blit(Gfx& gfx, const int x, const int y, const uint16_t bodyId, const bool ruby, const bool rotate90,
-                   const Plane plane, const uint8_t style) {
+                   const uint8_t style) {
   const uint8_t* slot = cacheSlot(bodyId, ruby, style);
   if (!slot) {
     return false;
@@ -977,7 +969,6 @@ bool ReadFace::blit(Gfx& gfx, const int x, const int y, const uint16_t bodyId, c
   const int ph = gfx.fbHeight();
   const int rowBytes = static_cast<int>(rowBytesOf(em));
 
-  const bool black = plane == Plane::Ink;
   if (rotate90) {
     uint8_t mask[8];
     for (int gy = 0; gy < em; ++gy) {
@@ -985,8 +976,8 @@ bool ReadFace::blit(Gfx& gfx, const int x, const int y, const uint16_t bodyId, c
       if (phyY < 0 || phyY >= ph) {
         continue;
       }
-      fillRowMask(mask, slot + gy * rowBytes, em, rowBytes, plane);
-      paintRowBits(fb + phyY * stride, pw, y, mask, em, black);
+      fillRowMask(mask, slot + gy * rowBytes, em, rowBytes);
+      paintRowBits(fb + phyY * stride, pw, y, mask, em, true);
     }
     return true;
   }
@@ -1003,26 +994,21 @@ bool ReadFace::blit(Gfx& gfx, const int x, const int y, const uint16_t bodyId, c
     for (int b = 0; b < rowBytes && gx < em; ++b) {
       const uint8_t s = src[b];
       for (int n = 0; n < 8 && gx < em; ++n, ++gx) {
-        if ((s & static_cast<uint8_t>(0x80u >> n)) == 0 || plane != ReadFace::Plane::Ink) {
+        if ((s & static_cast<uint8_t>(0x80u >> n)) == 0) {
           continue;
         }
         const int phyY = ph - 1 - x - gx;
         if (phyY < 0 || phyY >= ph) {
           continue;
         }
-        uint8_t* cell = &fb[phyY * stride + col];
-        if (black) {
-          *cell &= clr;
-        } else {
-          *cell |= static_cast<uint8_t>(~clr);
-        }
+        fb[phyY * stride + col] &= clr;
       }
     }
   }
   return true;
 }
 
-bool ReadFace::blitBox(Gfx& gfx, const int x, const int y, const uint16_t bodyId, const int size, const Plane plane) {
+bool ReadFace::blitBox(Gfx& gfx, const int x, const int y, const uint16_t bodyId, const int size) {
   if (size <= 0) {
     return false;
   }
@@ -1035,7 +1021,7 @@ bool ReadFace::blitBox(Gfx& gfx, const int x, const int y, const uint16_t bodyId
     return false;
   }
   if (size == static_cast<int>(em)) {
-    return blit(gfx, x, y, bodyId, false, false, plane);
+    return blit(gfx, x, y, bodyId, false, false);
   }
   for (int dy = 0; dy < size; ++dy) {
     const int y0 = dy * static_cast<int>(em) / size;
@@ -1046,14 +1032,14 @@ bool ReadFace::blitBox(Gfx& gfx, const int x, const int y, const uint16_t bodyId
       bool ink = false;
       for (int sy = y0; sy < y1 && !ink; ++sy) {
         for (int sx = x0; sx < x1; ++sx) {
-          if (planeKeep(pixelAt(slot, em, sx, sy), plane)) {
+          if (pixelAt(slot, em, sx, sy) >= kInkThreshold) {
             ink = true;
             break;
           }
         }
       }
       if (ink) {
-        gfx.drawPixel(x + dx, y + dy, plane == Plane::Ink);
+        gfx.drawPixel(x + dx, y + dy, true);
       }
     }
   }
@@ -1568,11 +1554,7 @@ int16_t ReadFace::advancePx(const uint32_t cp, const int px) {
 }
 
 bool ReadFace::blitCell(Gfx& gfx, const int x, const int y, const int cellW, const int cellH, const uint16_t bodyId,
-                       int px, const bool vertical, const bool bold, const bool rotate90, const bool yakumono,
-                       const Plane plane) {
-  if (plane != Plane::Ink) {
-    return true;
-  }
+                       int px, const bool vertical, const bool bold, const bool rotate90, const bool yakumono) {
   if (!facesReady || cellW < 1 || cellH < 1 || bodyId == 0 || bodyId == 0xFFFF) {
     return false;
   }
@@ -1593,7 +1575,7 @@ bool ReadFace::blitCell(Gfx& gfx, const int x, const int y, const int cellW, con
   }
   // A full em keeps the centered cache, including a separate bold entry.
   if (!slide && !rotate90 && px == static_cast<int>(emPx_) && cellW == px && cellH == px) {
-    return blit(gfx, x, y, gid, false, false, plane, bold ? 1 : 0);
+    return blit(gfx, x, y, gid, false, false, bold ? 1 : 0);
   }
 
   freeink::font::FtFont::RenderOptions options;

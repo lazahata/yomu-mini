@@ -12,8 +12,6 @@ class Gfx;
 // boxes one em at a time.
 class ReadFace {
  public:
-  enum class Plane : uint8_t { Ink, Lsb, Msb };
-
   // A 40 px cell is 200 bytes. 1 MB holds about 5000 body glyphs.
   static constexpr uint32_t kLruBytes = 1024 * 1024;
   static constexpr uint32_t kRubyLruBytes = 256 * 1024;
@@ -85,16 +83,16 @@ class ReadFace {
 
   // Blit one em (or ruby) slot at logical top-left. rotate90 is 90° CW, y-down.
   // style bit 0 requests the emboldened cache entry.
-  bool blit(Gfx& gfx, int x, int y, uint16_t bodyId, bool ruby, bool rotate90, Plane plane, uint8_t style = 0);
+  bool blit(Gfx& gfx, int x, int y, uint16_t bodyId, bool ruby, bool rotate90, uint8_t style = 0);
 
   // Ink for a cell that is not the cached full em: a half-em 約物, a bold face,
   // a scaled em, or a proportional advance. Vertical text uses vert/vrt2 when
   // the face has it; otherwise 約物 is centered in the cell and clipped.
   bool blitCell(Gfx& gfx, int x, int y, int cellW, int cellH, uint16_t bodyId, int px, bool vertical, bool bold,
-                bool rotate90, bool yakumono, Plane plane);
+                bool rotate90, bool yakumono);
 
   // Scale a body glyph into a size×size box. Used for 縦中横.
-  bool blitBox(Gfx& gfx, int x, int y, uint16_t bodyId, int size, Plane plane);
+  bool blitBox(Gfx& gfx, int x, int y, uint16_t bodyId, int size);
 
   // 1-bit UI: Latin from Gfx fontId, other glyphs from this face, scaled to the
   // UI ascender. y matches Gfx::drawText. Stops before maxX (0 = no clip).

@@ -93,19 +93,17 @@ int16_t BookFace::advancePx(const uint32_t cp, const int px) {
   return raster ? raster->advancePx(cp, px) : 0;
 }
 
-bool BookFace::blit(Gfx& gfx, const int x, const int y, const uint16_t bodyId, const bool ruby, const bool rotate90,
-                    const Plane plane) {
-  return raster && raster->blit(gfx, x, y, bodyId, ruby, rotate90, plane);
+bool BookFace::blit(Gfx& gfx, const int x, const int y, const uint16_t bodyId, const bool ruby, const bool rotate90) {
+  return raster && raster->blit(gfx, x, y, bodyId, ruby, rotate90);
 }
 
 bool BookFace::blitCell(Gfx& gfx, const int x, const int y, const int cellW, const int cellH, const uint16_t bodyId,
-                        const int px, const bool vertical, const bool bold, const bool rotate90, const bool yakumono,
-                        const Plane plane) {
-  return raster && raster->blitCell(gfx, x, y, cellW, cellH, bodyId, px, vertical, bold, rotate90, yakumono, plane);
+                        const int px, const bool vertical, const bool bold, const bool rotate90, const bool yakumono) {
+  return raster && raster->blitCell(gfx, x, y, cellW, cellH, bodyId, px, vertical, bold, rotate90, yakumono);
 }
 
-bool BookFace::blitBox(Gfx& gfx, const int x, const int y, const uint16_t bodyId, const int size, const Plane plane) {
-  return raster && raster->blitBox(gfx, x, y, bodyId, size, plane);
+bool BookFace::blitBox(Gfx& gfx, const int x, const int y, const uint16_t bodyId, const int size) {
+  return raster && raster->blitBox(gfx, x, y, bodyId, size);
 }
 
 int BookFace::drawUtf8(Gfx& gfx, const int fontId, const int x, const int y, const char* text, const bool black,

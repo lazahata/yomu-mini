@@ -31,9 +31,9 @@ bool pictureBlack(const uint8_t* bits, const int pageW, const int x, const int y
 }
 
 // Logical portrait pixels, same 90° clockwise map as Gfx::drawPixel.
-void blitPicture(Gfx& gfx, const uint8_t* bits, const int pageW, const int pageH, const ReadFace::Plane plane) {
+void blitPicture(Gfx& gfx, const uint8_t* bits, const int pageW, const int pageH) {
   uint8_t* fb = gfx.frameBuffer();
-  if (!fb || !bits || pageW <= 0 || pageH <= 0 || plane != ReadFace::Plane::Ink) {
+  if (!fb || !bits || pageW <= 0 || pageH <= 0) {
     return;
   }
   const int stride = gfx.stride();
@@ -63,8 +63,7 @@ void blitPicture(Gfx& gfx, const uint8_t* bits, const int pageW, const int pageH
 
 // Crop the contain-fit rect out of a stored page and scale it into the column box.
 void blitPictureBox(Gfx& gfx, const uint8_t* bits, const int pageW, const int pageH, const int srcX, const int srcY,
-                    const int srcW, const int srcH, const int dstX, const int dstY, const int dstW, const int dstH,
-                    const ReadFace::Plane plane) {
+                    const int srcW, const int srcH, const int dstX, const int dstY, const int dstW, const int dstH) {
   if (!bits || srcW < 1 || srcH < 1 || dstW < 1 || dstH < 1 || pageW < 4) {
     return;
   }
@@ -81,7 +80,7 @@ void blitPictureBox(Gfx& gfx, const uint8_t* bits, const int pageW, const int pa
       if (sx < 0 || sx >= pageW) {
         continue;
       }
-      if (plane != ReadFace::Plane::Ink || !pictureBlack(bits, pageW, sx, sy)) {
+      if (!pictureBlack(bits, pageW, sx, sy)) {
         continue;
       }
       gfx.drawPixel(dstX + dx, dstY + dy, true);
@@ -433,15 +432,11 @@ void paintBoxes(Gfx& gfx, const ts::GlyphRun* runs, const uint16_t n, const int 
 
 }  // namespace
 
-void TypesetBook::paint(Gfx& gfx, const ReadFace::Plane plane) {
-  // Black on white. Gray planes stay empty.
-  gfx.clear(plane != ReadFace::Plane::Ink);
-  if (plane != ReadFace::Plane::Ink) {
-    return;
-  }
+void TypesetBook::paint(Gfx& gfx) {
+  gfx.clear(false);
   if (loadedPicture != 0) {
     if (pictureBits) {
-      blitPicture(gfx, pictureBits, layoutOpt.width, layoutOpt.height, plane);
+      blitPicture(gfx, pictureBits, layoutOpt.width, layoutOpt.height);
     }
     return;
   }
@@ -474,7 +469,7 @@ void TypesetBook::paint(Gfx& gfx, const ReadFace::Plane plane) {
     }
     const int dw = g.size > 0 ? static_cast<int>(g.size) : 1;
     const int dh = g.advance > 0 ? static_cast<int>(g.advance) : 1;
-    blitPictureBox(gfx, pictureBits, pageW, pageH, fit.x, fit.y, fit.w, fit.h, g.x, g.y, dw, dh, plane);
+    blitPictureBox(gfx, pictureBits, pageW, pageH, fit.x, fit.y, fit.w, fit.h, g.x, g.y, dw, dh);
   };
   paintShades(gfx, loadedGlyphs, loadedCount, em);
   for (uint16_t i = 0; i < loadedCount; ++i) {
@@ -515,9 +510,9 @@ void TypesetBook::paint(Gfx& gfx, const ReadFace::Plane plane) {
         const uint16_t id = pickGlyph(used, g.ruby[r]);
         if (id != 0xFFFF) {
           if ((g.flags & ts::kRunBold) != 0) {
-            used->blitCell(gfx, x0 + r * size, y0, size, size, id, size, false, true, false, false, plane);
+            used->blitCell(gfx, x0 + r * size, y0, size, size, id, size, false, true, false, false);
           } else {
-            used->blitBox(gfx, x0 + r * size, y0, id, size, plane);
+            used->blitBox(gfx, x0 + r * size, y0, id, size);
           }
         }
       }
@@ -539,9 +534,9 @@ void TypesetBook::paint(Gfx& gfx, const ReadFace::Plane plane) {
             cellH = 1;
           }
           used->blitCell(gfx, g.x, g.y, cellW, cellH, id, face, vert, bold, ts::runRotate90(g),
-                         ts::kinsokuYakumono(g.cp), plane);
+                         ts::kinsokuYakumono(g.cp));
         } else {
-          used->blit(gfx, g.x, g.y, id, false, ts::runRotate90(g), plane);
+          used->blit(gfx, g.x, g.y, id, false, ts::runRotate90(g));
         }
       }
     }
@@ -643,7 +638,7 @@ void TypesetBook::paint(Gfx& gfx, const ReadFace::Plane plane) {
       const int at = along.start + r * along.pitch;
       const int rx = vert ? g.x + em + beside : at;
       const int ry = vert ? at : g.y - rubyEm - beside;
-      font.blit(gfx, rx, ry, rid, true, false, plane);
+      font.blit(gfx, rx, ry, rid, true, false);
     }
   }
   paintBoxes(gfx, loadedGlyphs, loadedCount, em);
@@ -796,9 +791,6 @@ bool TypesetBook::drawPage(Gfx& gfx, const uint32_t pageIndex, int& pagesUntilFu
   }
   const unsigned long tDraw = millis();
   const ReadFace::CacheStats sd0 = font.cacheStats();
-  const unsigned long tRebase = millis();
-  flushPendingCleanup(gfx);
-  const unsigned long rebaseMs = millis() - tRebase;
   const unsigned long tLay = millis();
   if (!layoutPage(pageIndex)) {
     return false;
@@ -822,7 +814,7 @@ bool TypesetBook::drawPage(Gfx& gfx, const uint32_t pageIndex, int& pagesUntilFu
   }
   const unsigned long picMs = millis() - tPic;
   const unsigned long tInk = millis();
-  paint(gfx, ReadFace::Plane::Ink);
+  paint(gfx);
   const unsigned long inkMs = millis() - tInk;
   // After the displayed ink frame, before the refresh takes the SPI bus.
   const unsigned long tGly = millis();
@@ -842,9 +834,9 @@ bool TypesetBook::drawPage(Gfx& gfx, const uint32_t pageIndex, int& pagesUntilFu
   // Milliseconds except sd reads/bytes and the hit/miss counts. spi is the
   // black-and-white refresh.
   LOG_INF("TS",
-          "perf p%lu lay %lu pic %lu ink %lu gly %lu rebase %lu spi %lu sd %lu/%lu/%lu "
+          "perf p%lu lay %lu pic %lu ink %lu gly %lu spi %lu sd %lu/%lu/%lu "
           "hit+%lu miss+%lu body %u/%u total %lu",
-          static_cast<unsigned long>(pageIndex + 1), layMs, picMs, inkMs, glyMs, rebaseMs, presentMs,
+          static_cast<unsigned long>(pageIndex + 1), layMs, picMs, inkMs, glyMs, presentMs,
           static_cast<unsigned long>(sd1.sdReads - sd0.sdReads),
           static_cast<unsigned long>(sd1.sdBytes - sd0.sdBytes),
           static_cast<unsigned long>((sd1.sdUs - sd0.sdUs) / 1000u), static_cast<unsigned long>(sd1.hits - sd0.hits),
@@ -866,12 +858,4 @@ void TypesetBook::prefetchForward(const uint32_t fromPageIndex) {
           static_cast<unsigned long>(sd1.sdBytes - sd0.sdBytes),
           static_cast<unsigned long>((sd1.sdUs - sd0.sdUs) / 1000u),
           static_cast<unsigned long>(sd1.misses - sd0.misses));
-}
-
-void TypesetBook::flushPendingCleanup(Gfx& gfx) {
-  if (!cleanupPending) {
-    return;
-  }
-  gfx.cleanupGrayscaleBuffers();
-  cleanupPending = false;
 }

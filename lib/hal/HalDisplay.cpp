@@ -85,47 +85,6 @@ uint8_t* HalDisplay::lendFrameBufferStorage(uint32_t* sizeOut) { return einkDisp
 
 void HalDisplay::returnFrameBufferStorage() { einkDisplay.returnBuildStorage(); }
 
-void HalDisplay::copyGrayscaleBuffers(const uint8_t* lsbBuffer, const uint8_t* msbBuffer) {
-  einkDisplay.copyGrayscaleBuffers(lsbBuffer, msbBuffer);
-}
-
-void HalDisplay::displayGrayscaleBase(RefreshMode fallback, bool turnOffScreen) {
-  einkDisplay.displayGrayscaleBase(convertRefreshMode(fallback), turnOffScreen);
-}
-
-void HalDisplay::startGrayscaleBase(RefreshMode fallback, bool turnOffScreen) {
-  einkDisplay.startGrayscaleBase(convertRefreshMode(fallback), turnOffScreen);
-}
-
-void HalDisplay::finishGrayscaleBase() { einkDisplay.finishGrayscaleBase(); }
-
-void HalDisplay::preconditionGrayscale() { einkDisplay.preconditionGrayscale(); }
-
-void HalDisplay::preconditionGrayscale(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
-  einkDisplay.preconditionGrayscale(x, y, w, h);
-}
-
-void HalDisplay::copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer) { einkDisplay.copyGrayscaleLsbBuffers(lsbBuffer); }
-
-void HalDisplay::copyGrayscaleMsbBuffers(const uint8_t* msbBuffer) { einkDisplay.copyGrayscaleMsbBuffers(msbBuffer); }
-
-void HalDisplay::cleanupGrayscaleBuffers(const uint8_t* bwBuffer) { einkDisplay.cleanupGrayscaleBuffers(bwBuffer); }
-
-void HalDisplay::displayGrayBuffer(bool turnOffScreen) { einkDisplay.displayGrayBuffer(turnOffScreen); }
-
-void HalDisplay::startGrayBuffer(bool turnOffScreen) { einkDisplay.startGrayBuffer(turnOffScreen); }
-
-void HalDisplay::finishGrayBuffer() { einkDisplay.finishGrayBuffer(); }
-
-void HalDisplay::writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* rows, uint16_t yStart, uint16_t numRows) {
-  einkDisplay.writeGrayscalePlaneStrip(lsbPlane ? EInkDisplay::GRAY_PLANE_LSB : EInkDisplay::GRAY_PLANE_MSB, rows,
-                                       yStart, numRows);
-}
-
-bool HalDisplay::supportsStripGrayscale() const { return einkDisplay.supportsStripGrayscale(); }
-
-bool HalDisplay::combinesGrayscaleBase() const { return einkDisplay.combinesGrayscaleBase(); }
-
 uint16_t HalDisplay::getDisplayWidth() const { return einkDisplay.getDisplayWidth(); }
 
 uint16_t HalDisplay::getDisplayHeight() const { return einkDisplay.getDisplayHeight(); }
