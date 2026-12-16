@@ -12,8 +12,9 @@ which drift; they anchor on durable names (APIs, types, macros, files).
 This checkout is the X4 Classic firmware. The product name is yomu.
 `src/screens/` is the UI, `src/core/` is the screen stack and settings,
 `src/network/` is Wi-Fi and file transfer, `lib/hal/` wraps the board,
-`lib/Book/` is the book session and the 2-bit paint, and `lib/Gfx/` is the
-portrait framebuffer. Page layout comes from the sibling `typeset` repo.
+`lib/ingest/` unpacks books into atoms and 1-bit pictures, `lib/typeset/`
+lays atoms out into glyph runs, `lib/Book/` is the book session and 1-bit
+paint, and `lib/Gfx/` is the portrait framebuffer.
 
 Each skill is a directory containing `SKILL.md` whose `name` matches the directory.
 
@@ -24,6 +25,7 @@ Each skill is a directory containing `SKILL.md` whose `name` matches the directo
 | `hal-and-abstractions` | touching storage, input, display, settings, or rendering |
 | `scope-discipline` | adding a feature, screen, lib, setting, or dependency |
 | `refactor-for-review` | refactoring, cleaning up, or preparing a change for review |
+| `yomu-typeset` | editing ingest, typeset, book session, 1-bit paint, TTC fonts, or host tests |
 
 Each skill ends with a self-review checklist the agent runs against its own
 diff before handing it back.

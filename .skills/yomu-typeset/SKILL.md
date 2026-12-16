@@ -1,0 +1,41 @@
+---
+name: yomu-typeset
+description: "Constraints and cache invariants for yomu-mini's 3-stage Japanese reader pipeline (lib/ingest, lib/typeset, lib/Book, lib/ReadFace). Use when editing ingest, AtomFile, Mobi, Epub, FaceCss, Layout, Kinsoku, TypesetBook, 1-bit page painting, TTC face selection, or host tests in test/."
+---
+
+# Typesetter and Ingest Pipeline
+
+The reader is split into three stages: `lib/ingest/` (unpacking to `Atom` IR + 1-bit pictures), `lib/typeset/` (`Atom` → `GlyphRun`), and `lib/Book/` (`TypesetBook` session, SD page index, and 1-bit paint). Keep `lib/ingest/` free of any `#include "Layout.h"` or `Kinsoku.h` dependency; shared IR types live in `lib/ingest/src/Atom.h`.
+
+## SD Cache Files and Magics (`/.yomu/`)
+
+Keep filename prefixes collision-free (all hashed by FNV-1a of the book path):
+
+- `a_<hash>.bin` / `b_<hash>.bin` — atom stream (`IRAF`, `ts::kAtomMagic` `0x46415249`). Carries bold, em-scale, `box` (囲み罫 id), `shade`, `rulePx`/`ruleEm`/`ruleRoot`/`ruleSides`, `family` (0 body, 2 gothic), and column break gaps.
+- `i_<hash>.bin` — 1-bit dithered picture sidecar (`PIC3`, `ts::kPictureMagic`).
+- `t_<book>_<face>.bin` — page index (`TID9` finished, `TIDA` partial; 7-byte records). Page indexes stay on SD; never hold a RAM vector per page.
+- `c_<hash>.bin` — chapter sidecar (`CHT3`).
+- `s_<hash>.bin` — incremental ingest cursor (`SPN1`).
+- `p_<hash>.bin` — **reading progress** (`ReaderScreen.cpp`). Never reuse `p_` for ingest caches.
+- `m_<hash>.bin` / `r_<hash>.ml` — MOBI/KF8 plan (`MRP6`, `ts::MobiBook::kPlanMagic`) and unpacked markup. `BookCache::removeFor` and `clearAll` clean these alongside the other prefixes.
+
+When bumping an IR, plan, or index layout assumption, bump its magic so stale caches rebuild cleanly.
+
+## CSS, Borders, Shading, and Gothic
+
+- `FaceCss.cpp` parses simple selectors (`tag`, `.cls`, `tag.cls`, plus `.vrtl`/`.hltr` writing-mode guards), `font-weight`, `font-size` (`%`/`em`/`rem`), `font-family` (`kFaceSans` = 2), `border`/`border-style`/`border-width`, and `background-color` (`shade`).
+- `TypesetBookPaint.cpp` renders everything in 1-bit black-and-white:
+  - Borders honor `rulePx`, `ruleEm` (`ruleRoot` for `rem`), and partial `ruleSides` (`kBorderTop | kBorderRight | kBorderBottom | kBorderLeft`, `0` = all 4 sides), falling back to `em * 6 / 100`.
+  - Background `shade` (`2..255`) paints before glyphs using ordered 4×4 Bayer stippling capped at 4/16 density so black kanji on top stay legible.
+  - `kRunGothic` uses the optional secondary gothic `BookFace` (auto-discovered from `/.yomu/fonts/` when a filename contains `gothic` or `sans` and differs from the primary face; 128 KB LRU, no ruby), falling back to the primary face per glyph.
+
+## Fonts and `.ttc` Collections
+
+- `freeink-sdk/libs/font/FreeInkFont` does not compile FreeType's `cff`, `psaux`, or `pshinter` modules and hardcodes `face_index = 0`. Do not edit the submodule.
+- `.ttc` face indices `> 0` work via `lib/ReadFace/TtcUtil.h`: `ReadFace` builds a <= 1036-byte virtual SFNT header in PSRAM with table offsets shifted by `+headerLen` and feeds `FreeInkFont::initStream` over `[0..headerLen) + [headerLen..headerLen+fileSize)`.
+- `ttc::inspectCollection` enumerates faces in a `.ttc` and skips `'OTTO'` (CFF) faces.
+- `BookFace::metricsId` keeps the path-only hash for `faceIndex == 0` and mixes `h ^= (uint32_t)faceIndex * 0x9E3779B9u` for `faceIndex > 0`.
+
+## Host Verification
+
+Run `make test` after any ingest, typeset, or TTC utility change. The host suite compiles with `-Wall -Wextra -Werror` using POSIX shims in `test/port/`.

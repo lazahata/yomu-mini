@@ -1,8 +1,8 @@
 # yomu
 
-EPUB and plain-text reader for the Xteink X4 Classic. This checkout is `yomu-mini`. On the device the name is yomu. Books are `.epub` and `.txt` files on the SD card. This firmware typesets them. It does not read `.xtch` or `.xtc`.
+EPUB, plain-text, and DRM-free MOBI/AZW3 reader for the Xteink X4 Classic. This checkout is `yomu-mini`. On the device the name is yomu. Books are `.epub`, `.mobi`, `.azw3`, `.azw`, and `.txt` files on the SD card. This firmware typesets them. It does not read `.xtch` or `.xtc`.
 
-The panel is 800×480 landscape. UI and pages are 480×800 portrait. Book opening and page layout live in `lib/typeset`. `lib/Book` drives that on the device.
+The panel is 800×480 landscape. UI and pages are 480×800 portrait. Book unpacking lives in `lib/ingest`, page layout lives in `lib/typeset`, and `lib/Book` drives both and paints 1-bit pages on the device.
 
 ## Layout
 
@@ -13,11 +13,13 @@ src/screens/          home, browser, reader, chapters, settings, update
 src/platform/         chip workarounds
 lib/hal               hardware wrappers (still CrossPoint-shaped)
 lib/Gfx               portrait framebuffer + UI text
-lib/typeset           EPUB, text, and page layout
-lib/Book              book session, 1-bit paint, and the picture sidecar
+lib/ingest            EPUB, MOBI/AZW3, text → Atom IR + 1-bit picture sidecar
+lib/typeset           Kinsoku and page layout (Atom IR → GlyphRuns)
+lib/Book              book session, SD page index, and 1-bit paint
 lib/BookFace          reading face used by books and lists
-lib/ReadFace          TrueType glyphs cached as 1-bit em boxes
-lib/EpdFont           Ubuntu UI fonts
+lib/ReadFace          TrueType glyphs cached as 1-bit em boxes + TTC collection support
+lib/EpdFont           Ubuntu UI fonts + jp_12 fallback
+test/                 native host tests (`make test`) with POSIX HAL shims
 reference/            CrossPoint submodule (lookup only)
 freeink-sdk/          display and board support
 ```
@@ -30,7 +32,7 @@ Firmware update from SD (same idea as CrossPoint):
 - Settings → **Update firmware** → pick a `.bin` → confirm.
 - Recovery picker: hold **Down + Power** at wake (side-right + power). Side-left is GPIO0, a boot strap. Back returns to home.
 
-Reading needs a TrueType file. Put a `.ttf`, `.otf`, or `.ttc` in `/.yomu/fonts/` and select it. There is no built-in reading face. The FreeType build has no CFF driver, so a CFF OpenType such as Hiragino Mincho will not open. Use a TrueType or TrueType-collection face. Face index 0 of a `.ttc` is used. Horizontal Latin uses the full em cell. Vertical punctuation uses the face's vertical metrics when it has them.
+Reading needs a TrueType file. Put a `.ttf`, `.otf`, or `.ttc` in `/.yomu/fonts/` and select it. There is no built-in reading face. The FreeType build in `freeink-sdk` has no CFF driver, so a CFF OpenType such as Hiragino Mincho will not open. Use a TrueType or TrueType-collection face. Individual TrueType faces inside a `.ttc` can be chosen in Settings → Fonts. If a separate font file containing `gothic` or `sans` in its name is present in `/.yomu/fonts/`, it is automatically used for CSS sans/gothic runs. Horizontal Latin uses the full em cell. Vertical punctuation uses the face's vertical metrics when it has them.
 
 The stock Xteink updater is gone once this firmware is installed.
 
@@ -39,6 +41,7 @@ The stock Xteink updater is gone once this firmware is installed.
 One env, `x4c`: ESP32-S3, 16 MB flash, 8 MB octal PSRAM, 1-bit SDMMC.
 
 ```bash
+make test            # native host tests (ingest, typeset, TTC)
 pio run              # env:x4c
 pio run -e x4c -t upload
 pio device monitor

@@ -1,0 +1,40 @@
+# yomu-mini
+
+EPUB, plain-text, and DRM-free MOBI/AZW3 reader firmware for the Xteink X4 Classic. The checkout directory is `yomu-mini`; on the device the product name is `yomu` and SD state lives in `/.yomu`.
+
+## Device and Books
+
+- Target: Xteink X4 Classic (`env:x4c`), ESP32-S3, 16 MB flash, 8 MB octal PSRAM, 1-bit SDMMC, 800×480 landscape panel painted as 480×800 portrait in 1-bit black-and-white.
+- Supported books: `.epub`, `.txt`, and DRM-free reflowable `.mobi`, `.azw3`, and `.azw`. Leave `.xtch`, `.xtc`, encrypted books, fixed-layout books, and KFX unsupported.
+- User-facing UI strings live in `src/core/UiText.h` and stay Japanese (CJK must fit firmware `jp_12`; Latin uses built-in Ubuntu 12). Logs stay English.
+
+## Architecture
+
+The reading pipeline is three stages:
+
+- `lib/ingest/` — unpack `.epub`, `.mobi`/`.azw3`/`.azw`, or `.txt` into packed `Atom` streams (`IRAF`), chapter tables, and 1-bit dithered picture sidecars (`PIC3`). Does not depend on `lib/typeset/`.
+- `lib/typeset/` — `Kinsoku` + `PageLayouter` (`Atom` → positioned `GlyphRun`s). Depends on `lib/ingest/` (`Atom.h`) only.
+- `lib/Book/` — `TypesetBook` orchestrates incremental ingest, SD-backed page indexing (`TID9`/`TIDA`), and 1-bit painting (`TypesetBookPaint.cpp`) onto `Gfx` using `lib/BookFace/` and `lib/ReadFace/`.
+
+Do not edit `freeink-sdk/` or build `reference/`.
+
+## Build and Tests
+
+- Native host tests (ingest + typeset + TTC collection utils, via POSIX HAL shims in `test/port/`):
+  ```bash
+  make test
+  ```
+- Firmware build (`env:x4c`):
+  ```bash
+  pio run
+  ```
+- After a C++ header or signature change, recompile every affected object (`make clean && make test` for host).
+
+## Git and Docs
+
+- One commit is one focused change. Commit only when asked; do not push unless asked.
+- Update any doc or skill a code change makes stale (`README.md`, `AGENTS.md`, `.skills/`). Leave facts in the code or a brief comment when that is enough.
+
+## Skills
+
+`.skills/` contains `heap-discipline`, `control-flow-clarity`, `hal-and-abstractions`, `scope-discipline`, `refactor-for-review`, and `yomu-typeset`.
