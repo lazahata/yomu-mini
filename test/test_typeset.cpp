@@ -1,0 +1,421 @@
+#include "Atom.h"
+#include "AtomFile.h"
+#include "Epub.h"
+#include "FaceCss.h"
+#include "HtmlIR.h"
+#include "Kinsoku.h"
+#include "Layout.h"
+#include "Mobi.h"
+#include "PictureDither.h"
+#include "PicturePage.h"
+#include "TextIr.h"
+#include "TtcUtil.h"
+#include "Zip.h"
+
+#include <HalStorage.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace {
+
+int g_fails = 0;
+
+void check(const bool ok, const char* what) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s\n", what);
+    ++g_fails;
+  }
+}
+
+ts::Atom makeCh(const uint32_t cp) {
+  ts::Atom a{};
+  a.kind = ts::AtomKind::Ch;
+  a.cp = cp;
+  return a;
+}
+
+void testKinsoku() {
+  check(ts::kinsokuCanStartColumn(0x3042), "あ starts column");
+  check(!ts::kinsokuCanStartColumn(0x3002), "。 cannot start column");
+  check(!ts::kinsokuCanStartColumn(0x3015), "〕 cannot start column");
+  check(!ts::kinsokuCanEndColumn(0x300C), "「 cannot end column");
+  check(!ts::kinsokuCanEndColumn(0x3014), "〔 cannot end column");
+  check(ts::kinsokuHangs(0x3002), "。 hangs");
+  check(!ts::kinsokuHangs(0x300C), "「 does not hang");
+  check(ts::kinsokuHalfAdvance(0x300C), "「 is half em");
+  check(ts::kinsokuBracketPairGap(0x300D, 0x300C, 20) == 10, "」「 half-em gap");
+  check(ts::kinsokuBracketPairGap(0x300C, 0x300D, 20) == 0, "「」 no gap");
+  check(ts::shouldRotate('A') && !ts::shouldRotate(0x4E00), "rotate ASCII not 一");
+}
+
+void testAtomFileRoundTrip() {
+  const char* path = "/.yomu/test_atoms.bin";
+  {
+    ts::AtomWriter w;
+    check(w.open(path), "AtomWriter::open");
+
+    ts::Atom a = makeCh(0x6F22);  // 漢
+    a.startEm = 120;
+    a.emphasis = ts::kEmphasisBold | ts::kEmSesame;
+    a.box = 3;
+    a.shade = 200;
+    a.rulePx = 2;
+    a.ruleEm = 15;
+    a.ruleRoot = 1;
+    a.ruleSides = ts::kBorderTop | ts::kBorderBottom;
+    a.family = ts::kFaceSans;
+    check(w.write(a), "AtomWriter::write Ch");
+
+    ts::Atom brk{};
+    brk.kind = ts::AtomKind::ColumnBreak;
+    brk.startEm = 2;
+    brk.gapBefore = 50;
+    brk.gapAfter = 25;
+    check(w.write(brk), "AtomWriter::write ColumnBreak");
+
+    ts::Atom grp{};
+    grp.kind = ts::AtomKind::Group;
+    grp.cp = 0x6771;
+    grp.tcyCount = 2;
+    grp.tcy[0] = 0x6771;
+    grp.tcy[1] = 0x4EAC;
+    grp.rubyCount = 2;
+    grp.ruby[0] = 0x3068;
+    grp.ruby[1] = 0x3046;
+    grp.family = ts::kFaceSans;
+    grp.box = 1;
+    grp.shade = 180;
+    check(w.write(grp), "AtomWriter::write Group");
+    w.close();
+  }
+
+  ts::AtomReader r;
+  check(r.open(path), "AtomReader::open");
+  ts::Atom out{};
+  check(r.next(out) && out.kind == ts::AtomKind::Ch, "read Ch");
+  check(out.cp == 0x6F22 && out.startEm == 120, "Ch cp/startEm");
+  check(out.emphasis == (ts::kEmphasisBold | ts::kEmSesame), "Ch emphasis");
+  check(out.box == 3 && out.shade == 200, "Ch box/shade");
+  check(out.rulePx == 2 && out.ruleEm == 15 && out.ruleRoot == 1, "Ch rule width");
+  check(out.ruleSides == (ts::kBorderTop | ts::kBorderBottom), "Ch ruleSides");
+  check(out.family == ts::kFaceSans, "Ch family sans");
+
+  check(r.next(out) && out.kind == ts::AtomKind::ColumnBreak, "read ColumnBreak");
+  check(out.startEm == 2 && out.gapBefore == 50 && out.gapAfter == 25, "ColumnBreak gaps");
+
+  check(r.next(out) && out.kind == ts::AtomKind::Group, "read Group");
+  check(out.tcyCount == 2 && out.rubyCount == 2 && out.family == ts::kFaceSans && out.box == 1 && out.shade == 180,
+        "Group fields");
+  check(!r.next(out), "EOF after 3 atoms");
+  r.close();
+  Storage.remove(path);
+}
+
+void testFaceCssAndHtmlIr() {
+  char css[] =
+      ".goth { font-family: sans-serif; font-weight: bold; }\n"
+      ".box2 { border-top: 2px solid #000; border-bottom: 2px solid #000; background-color: #cccccc; }\n"
+      ".box4 { border: 0.2em solid #000; }\n";
+  ts::FaceRule rules[32]{};
+  uint16_t nRules = 0;
+  ts::scanFaceCss(css, std::strlen(css), rules, nRules);
+  check(nRules >= 3, "FaceCss parsed >=3 rules");
+
+  const char* html =
+      "<html class=\"vrtl\"><body>"
+      "<p class=\"goth\">あ</p>"
+      "<p class=\"box2\">い</p>"
+      "<p class=\"box4\">う</p>"
+      "</body></html>";
+
+  std::vector<ts::Atom> atoms;
+  ts::AtomSink sink{};
+  sink.ctx = &atoms;
+  sink.emit = [](void* ctx, const ts::Atom& a, uint32_t) -> bool {
+    static_cast<std::vector<ts::Atom>*>(ctx)->push_back(a);
+    return true;
+  };
+  sink.rules = rules;
+  sink.nRules = nRules;
+
+  ts::HtmlIRResult res{};
+  check(ts::htmlToAtoms(html, std::strlen(html), sink, &res), "htmlToAtoms ok");
+  check(res.mode == ts::WritingMode::VerticalRl, "html mode vertical");
+
+  const ts::Atom* aA = nullptr;
+  const ts::Atom* aI = nullptr;
+  const ts::Atom* aU = nullptr;
+  for (const auto& a : atoms) {
+    if (a.kind != ts::AtomKind::Ch) continue;
+    if (a.cp == 0x3042) aA = &a;
+    if (a.cp == 0x3044) aI = &a;
+    if (a.cp == 0x3046) aU = &a;
+  }
+  check(aA && aA->family == ts::kFaceSans && (aA->emphasis & ts::kEmphasisBold) != 0, "gothic + bold atom");
+  check(aI && aI->box != 0 && aI->ruleSides == (ts::kBorderTop | ts::kBorderBottom) && aI->rulePx == 2 &&
+            aI->shade >= 190 && aI->shade <= 215,
+        "partial 2-side border + px + shade");
+  check(aU && aU->box != 0 && aU->ruleSides == 0 && aU->ruleEm == 20, "4-side border + em width");
+
+  // Layout should propagate gothic, bold, box, rulePx, ruleEm, ruleSides, shade to GlyphRun.
+  ts::LayoutOptions opt{};
+  opt.width = 200;
+  opt.height = 400;
+  opt.em = 20;
+  opt.mode = ts::WritingMode::VerticalRl;
+
+  ts::PageLayouter lay;
+  lay.begin(opt);
+  for (size_t i = 0; i < atoms.size(); ++i) {
+    lay.feed(atoms[i], static_cast<uint32_t>(i));
+  }
+  check(lay.finish(), "layout finished");
+  const ts::GlyphRun* gA = nullptr;
+  const ts::GlyphRun* gI = nullptr;
+  const ts::GlyphRun* gU = nullptr;
+  for (uint16_t i = 0; i < lay.pageGlyphCount(); ++i) {
+    const ts::GlyphRun& g = lay.page()[i];
+    if (g.cp == 0x3042) gA = &g;
+    if (g.cp == 0x3044) gI = &g;
+    if (g.cp == 0x3046) gU = &g;
+  }
+  check(gA && (gA->flags & ts::kRunGothic) != 0 && (gA->flags & ts::kRunBold) != 0, "GlyphRun gothic + bold");
+  check(gI && gI->box != 0 && gI->ruleSides == (ts::kBorderTop | ts::kBorderBottom) && gI->rulePx == 2 &&
+            gI->shade >= 190,
+        "GlyphRun partial border + shade");
+  check(gU && gU->box != 0 && gU->ruleSides == 0 && gU->ruleEm == 20, "GlyphRun 4-side em border");
+}
+
+void testTextIr() {
+  const char* path = "/.yomu/test_aozora.txt";
+  const char* sample = "漢字《かんじ》と｜東京《とうきょう》\n";
+  {
+    HalFile f;
+    check(Storage.openFileForWrite("T", path, f), "write sample txt");
+    f.write(sample, std::strlen(sample));
+    f.close();
+  }
+  HalFile f;
+  check(Storage.openFileForRead("T", path, f), "read sample txt");
+  ts::Utf8AtomReader reader;
+  reader.bind(&f);
+  int rubyAtoms = 0;
+  ts::Atom a{};
+  uint32_t pos = 0;
+  while (reader.next(a, pos)) {
+    if (a.rubyCount > 0) {
+      ++rubyAtoms;
+    }
+  }
+  check(rubyAtoms >= 2, "TextIr parsed implicit and explicit ruby");
+  f.close();
+  Storage.remove(path);
+}
+
+void testPictureDither() {
+  int16_t cur[4]{};
+  int16_t next[4]{};
+  uint8_t packed[1]{};
+  const uint8_t gray[4] = {255, 160, 96, 0};
+  ts::ditherRow(gray, 4, cur, next, packed, 0);
+  check(packed[0] == 0x30, "1-bit Floyd-Steinberg ditherRow");
+  const ts::FitBox fit = ts::containFit(100, 100, 480, 800);
+  check(fit.w == 100 && fit.h == 100 && fit.x == 190 && fit.y == 350, "containFit centers small image");
+}
+
+// Build a minimal valid uncompressed PalmDOC MOBI file and verify MobiBook::open & ingest.
+void putBe16(std::vector<uint8_t>& v, const size_t off, const uint16_t x) {
+  v[off] = static_cast<uint8_t>(x >> 8);
+  v[off + 1] = static_cast<uint8_t>(x);
+}
+void putBe32(std::vector<uint8_t>& v, const size_t off, const uint32_t x) {
+  v[off] = static_cast<uint8_t>(x >> 24);
+  v[off + 1] = static_cast<uint8_t>(x >> 16);
+  v[off + 2] = static_cast<uint8_t>(x >> 8);
+  v[off + 3] = static_cast<uint8_t>(x);
+}
+
+void testMinimalMobi() {
+  const char* html = "<html><body><p>吾輩は猫である。</p></body></html>";
+  const size_t htmlLen = std::strlen(html);
+
+  // PalmDB header (78 bytes) + 2 record info entries (16 bytes) + 2 pad bytes = 96 bytes.
+  const size_t rec0Off = 96;
+  const size_t rec0Size = 256;
+  const size_t rec1Off = rec0Off + rec0Size;
+  std::vector<uint8_t> mobi(rec1Off + htmlLen, 0);
+
+  // PDB name + type/creator "BOOKMOBI"
+  std::memcpy(mobi.data(), "TestMobi", 8);
+  std::memcpy(mobi.data() + 60, "BOOKMOBI", 8);
+  putBe16(mobi, 76, 2);  // numRecords = 2
+
+  // Record 0 entry
+  putBe32(mobi, 78, static_cast<uint32_t>(rec0Off));
+  // Record 1 entry
+  putBe32(mobi, 86, static_cast<uint32_t>(rec1Off));
+
+  // Record 0: PalmDOC header (16 bytes)
+  putBe16(mobi, rec0Off + 0, 1);  // compression = 1 (uncompressed)
+  putBe32(mobi, rec0Off + 4, static_cast<uint32_t>(htmlLen));
+  putBe16(mobi, rec0Off + 8, 1);     // textRecordCount = 1
+  putBe16(mobi, rec0Off + 10, 4096); // recordSize = 4096
+
+  // MOBI header at rec0 + 16
+  std::memcpy(mobi.data() + rec0Off + 16, "MOBI", 4);
+  putBe32(mobi, rec0Off + 20, 232);    // headerLength
+  putBe32(mobi, rec0Off + 24, 2);      // mobiType = book
+  putBe32(mobi, rec0Off + 28, 65001);  // textEncoding = UTF-8
+  putBe32(mobi, rec0Off + 36, 6);      // fileVersion = 6
+  putBe32(mobi, rec0Off + 108, 0xFFFFFFFFu);  // firstImageIndex = none
+  putBe32(mobi, rec0Off + 128, 0);            // exthFlags = 0
+
+  // Record 1: HTML bytes
+  std::memcpy(mobi.data() + rec1Off, html, htmlLen);
+
+  const char* path = "/.yomu/test_book.mobi";
+  const char* atomPath = "/.yomu/test_mobi_atoms.bin";
+  {
+    HalFile f;
+    check(Storage.openFileForWrite("T", path, f), "write minimal mobi");
+    f.write(mobi.data(), mobi.size());
+    f.close();
+  }
+
+  ts::MobiBook book;
+  check(book.open(path, atomPath), "MobiBook::open");
+  check(book.spineCount() >= 1, "MobiBook has spine item");
+
+  ts::AtomReader reader;
+  check(reader.open(atomPath), "open mobi atom reader");
+  int chars = 0;
+  ts::Atom a{};
+  while (reader.next(a)) {
+    if (a.kind == ts::AtomKind::Ch) {
+      ++chars;
+    }
+  }
+  check(chars == 8, "MobiBook extracted 8 Japanese chars (吾輩は猫である。)");
+  reader.close();
+  book.close();
+  Storage.remove(path);
+  Storage.remove(atomPath);
+}
+
+void testTtcUtil() {
+  // Build a synthetic 3-face TTC:
+  //   face 0: TrueType ('\0\1\0\0') named "Mincho"
+  //   face 1: CFF ('OTTO') — must be skipped by inspectCollection and rejected by buildVirtualHeader
+  //   face 2: TrueType ('\0\1\0\0') named "Gothic" with a 1-table directory pointing at its `name` table
+  auto makeNameTable = [](const char* ascii) {
+    const uint16_t strLen = static_cast<uint16_t>(std::strlen(ascii));
+    // 6-byte header + 12-byte record + ascii string
+    std::vector<uint8_t> t(18 + strLen, 0);
+    putBe16(t, 0, 0);       // format 0
+    putBe16(t, 2, 1);       // count = 1
+    putBe16(t, 4, 18);      // stringOffset = 18
+    putBe16(t, 6, 1);       // platform 1 (Mac)
+    putBe16(t, 8, 0);       // encoding 0 (Roman)
+    putBe16(t, 10, 0);      // lang 0
+    putBe16(t, 12, 4);      // nameID 4 (Full Name)
+    putBe16(t, 14, strLen); // length
+    putBe16(t, 16, 0);      // offset
+    std::memcpy(t.data() + 18, ascii, strLen);
+    return t;
+  };
+
+  const auto name0 = makeNameTable("Mincho");
+  const auto name2 = makeNameTable("Gothic");
+
+  // Layout:
+  //   0..23: TTC header (12) + 3 offsets (12)
+  //   24..51: face 0 SFNT (12 + 16 = 28)
+  //   52..79: face 1 CFF SFNT (12 + 16 = 28)
+  //   80..107: face 2 SFNT (12 + 16 = 28)
+  //   108..: name0, then name2
+  const uint32_t sfnt0 = 24;
+  const uint32_t sfnt1 = 52;
+  const uint32_t sfnt2 = 80;
+  const uint32_t name0Off = 108;
+  const uint32_t name2Off = name0Off + static_cast<uint32_t>(name0.size());
+  std::vector<uint8_t> ttc(name2Off + name2.size(), 0);
+
+  std::memcpy(ttc.data(), "ttcf", 4);
+  putBe32(ttc, 4, 0x00010000u);
+  putBe32(ttc, 8, 3);
+  putBe32(ttc, 12, sfnt0);
+  putBe32(ttc, 16, sfnt1);
+  putBe32(ttc, 20, sfnt2);
+
+  // Face 0 (TrueType)
+  putBe32(ttc, sfnt0 + 0, 0x00010000u);
+  putBe16(ttc, sfnt0 + 4, 1);
+  std::memcpy(ttc.data() + sfnt0 + 12, "name", 4);
+  putBe32(ttc, sfnt0 + 20, name0Off);
+  putBe32(ttc, sfnt0 + 24, static_cast<uint32_t>(name0.size()));
+
+  // Face 1 (CFF/OTTO)
+  std::memcpy(ttc.data() + sfnt1, "OTTO", 4);
+  putBe16(ttc, sfnt1 + 4, 1);
+
+  // Face 2 (TrueType)
+  putBe32(ttc, sfnt2 + 0, 0x00010000u);
+  putBe16(ttc, sfnt2 + 4, 1);
+  std::memcpy(ttc.data() + sfnt2 + 12, "name", 4);
+  putBe32(ttc, sfnt2 + 20, name2Off);
+  putBe32(ttc, sfnt2 + 24, static_cast<uint32_t>(name2.size()));
+
+  std::memcpy(ttc.data() + name0Off, name0.data(), name0.size());
+  std::memcpy(ttc.data() + name2Off, name2.data(), name2.size());
+
+  const char* path = "/.yomu/test_col.ttc";
+  {
+    HalFile f;
+    check(Storage.openFileForWrite("T", path, f), "write synthetic ttc");
+    f.write(ttc.data(), ttc.size());
+    f.close();
+  }
+
+  ttc::FaceEntry faces[8]{};
+  const int n = ttc::inspectCollection(path, faces, 8);
+  check(n == 2, "inspectCollection skips CFF face and finds 2 TrueType faces");
+  if (n == 2) {
+    check(faces[0].index == 0 && std::strcmp(faces[0].name, "Mincho") == 0, "TTC face 0 = Mincho");
+    check(faces[1].index == 2 && std::strcmp(faces[1].name, "Gothic") == 0, "TTC face 2 = Gothic");
+  }
+
+  HalFile f;
+  check(Storage.openFileForRead("T", path, f), "reopen synthetic ttc");
+  uint8_t vhdr[ttc::kMaxVirtualHeader]{};
+  uint16_t vlen = 0;
+  check(!ttc::buildVirtualHeader(f, static_cast<uint32_t>(ttc.size()), 1, vhdr, sizeof(vhdr), vlen),
+        "buildVirtualHeader rejects CFF face 1");
+  check(ttc::buildVirtualHeader(f, static_cast<uint32_t>(ttc.size()), 2, vhdr, sizeof(vhdr), vlen),
+        "buildVirtualHeader succeeds for TrueType face 2");
+  check(vlen == 28, "virtual header length is 12 + 1*16 = 28");
+  check(ttc::be32(vhdr + 20) == name2Off + vlen, "virtual table offset shifted by +vlen");
+  f.close();
+  Storage.remove(path);
+}
+
+}  // namespace
+
+int main() {
+  ts_hal_set_root("/tmp/yomu-mini-host-test");
+  testKinsoku();
+  testAtomFileRoundTrip();
+  testFaceCssAndHtmlIr();
+  testTextIr();
+  testPictureDither();
+  testMinimalMobi();
+  testTtcUtil();
+  if (g_fails != 0) {
+    std::fprintf(stderr, "FAILED (%d)\n", g_fails);
+    return 1;
+  }
+  std::printf("PASS test_typeset\n");
+  return 0;
+}
