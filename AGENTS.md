@@ -6,9 +6,11 @@ EPUB, plain-text, and DRM-free MOBI/AZW3 reader firmware for the Xteink X4 Class
 
 - Target: Xteink X4 Classic (`env:x4c`), ESP32-S3, 16 MB flash, 8 MB octal PSRAM, 1-bit SDMMC, 800×480 landscape panel painted as 480×800 portrait in 1-bit black-and-white.
 - Supported books: `.epub`, `.txt`, and DRM-free reflowable `.mobi`, `.azw3`, and `.azw`. Leave `.xtch`, `.xtc`, encrypted books, fixed-layout books, and KFX unsupported.
-- User-facing UI strings live in `src/core/UiText.h` and stay Japanese (CJK must fit firmware `jp_12`; Latin uses built-in Ubuntu 12). Logs stay English.
+- User-facing UI strings live in `src/ui/UiText.h` and stay Japanese (CJK must fit firmware `jp_12`; Latin uses built-in Ubuntu 12). Logs stay English.
 
 ## Architecture
+
+The app is split into `src/app/` (settings, power, input, book cache, reading font, rolling SD log), `src/ui/` (screen stack, list UI, `UiText`), `src/update/` (SD OTA), `src/network/` (Wi-Fi + resumable CRC-verified transfer server + gzipped `src/network/html/file_manager.html` + browser clock sync), and `src/screens/`.
 
 The reading pipeline is three stages:
 

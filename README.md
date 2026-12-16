@@ -8,8 +8,11 @@ The panel is 800×480 landscape. UI and pages are 480×800 portrait. Book unpack
 
 ```
 src/main.cpp          boot + loop
-src/core/             screen stack, input, settings, power, list UI
-src/screens/          home, browser, reader, chapters, settings, update
+src/app/              settings, book cache, reading font, input, power, rolling SD log
+src/ui/               screen stack, list UI, localized UI text
+src/update/           SD firmware image verification + OTA flashing
+src/network/          Wi-Fi, resumable CRC-verified file transfer, browser clock sync
+src/screens/          home, browser, reader, chapters, settings, fonts, update
 src/platform/         chip workarounds
 lib/hal               hardware wrappers (still CrossPoint-shaped)
 lib/Gfx               portrait framebuffer + UI text
@@ -25,7 +28,7 @@ freeink-sdk/          display and board support
 ```
 
 Settings, fonts, and per-book progress live in `/.yomu` on the SD card. A card that still has `/.crossjp` is renamed to `/.yomu` on boot.
-Boot and runtime logs go to the Serial console only (no SD log file).
+INF and ERR logs are appended to `/.yomu/log.txt` (rolled to `/.yomu/log.1.txt` past 64 KB, deferred during active uploads). DBG and per-page timing lines stay on the Serial console. Clock time and timezone sync automatically from the browser when opening Wi-Fi file transfer.
 
 Firmware update from SD (same idea as CrossPoint):
 

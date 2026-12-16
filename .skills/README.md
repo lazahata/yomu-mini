@@ -10,11 +10,12 @@ decision-focused on purpose. They deliberately avoid line-number citations,
 which drift; they anchor on durable names (APIs, types, macros, files).
 
 This checkout is the X4 Classic firmware. The product name is yomu.
-`src/screens/` is the UI, `src/core/` is the screen stack and settings,
-`src/network/` is Wi-Fi and file transfer, `lib/hal/` wraps the board,
-`lib/ingest/` unpacks books into atoms and 1-bit pictures, `lib/typeset/`
-lays atoms out into glyph runs, `lib/Book/` is the book session and 1-bit
-paint, and `lib/Gfx/` is the portrait framebuffer.
+`src/screens/` is the UI screens, `src/app/` is settings, power, input, cache,
+and SD logging, `src/ui/` is the screen stack and localized UI text,
+`src/update/` is SD OTA, `src/network/` is Wi-Fi and file transfer, `lib/hal/`
+wraps the board, `lib/ingest/` unpacks books into atoms and 1-bit pictures,
+`lib/typeset/` lays atoms out into glyph runs, `lib/Book/` is the book session
+and 1-bit paint, and `lib/Gfx/` is the portrait framebuffer.
 
 Each skill is a directory containing `SKILL.md` whose `name` matches the directory.
 

@@ -17,7 +17,7 @@ description: "Layering and abstraction discipline for the firmware. Use when tou
   `EInkDisplay` stays inside `lib/hal` and `lib/EInkDisplay`.
 - **Input in screens:** `MappedInput::Button` (`Back`, `Confirm`, `Left`,
   `Right`, `Up`, `Down`, `Power`, `PageBack`, `PageForward`). The power-button
-  sleep path in `core/Power` and the recovery chord in `main` use `HalGPIO`
+  sleep path in `app/Power` and the recovery chord in `main` use `HalGPIO`
   because they are the physical button, not a remapped reading action.
 - **Rendering:** `Gfx` and `gfx.width()` / `gfx.height()`. UI text uses
   `FONT_UI` and `FONT_UI_BOLD` from `fontIds.h`. The logical page is portrait
@@ -29,7 +29,7 @@ description: "Layering and abstraction discipline for the firmware. Use when tou
 
 ## User-facing text
 
-Every string a reader sees is a `uiText::` name from `src/core/UiText.h`.
+Every string a reader sees is a `uiText::` name from `src/ui/UiText.h`.
 Add a row to `UI_STRINGS`. The copy is Japanese; Latin stays only where the
 string already needs it (Wi-Fi, `.bin`, `.ttf`). CJK has to fit the firmware
 `jp_12` face. Log lines (`LOG_*`) stay hardcoded English.

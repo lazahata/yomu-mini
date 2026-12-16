@@ -16,9 +16,8 @@ deflate window or the framebuffer in PSRAM.
 so the framebuffer does not split the heap. Borrowers write
 `ScratchHeap::data()` and must not free it. `ScratchHeap::release()` hands the
 hole to the next large allocation. After Wi-Fi, only a restart gets a clean
-hole back. Do not malloc a second full-screen buffer. Grayscale passes reuse
-the `Gfx` framebuffer (`startGrayscaleBase`, `copyGrayscaleLsbBuffers`,
-`cleanupGrayscaleBuffers`).
+hole back. Do not malloc a second full-screen buffer; all painting is 1-bit
+directly into the `Gfx` framebuffer.
 
 ## Allocation decision procedure
 
