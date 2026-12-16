@@ -1,0 +1,14 @@
+{
+  "name": "ingest",
+  "version": "0.1.0",
+  "dependencies": {
+    "Miniz": "*",
+    "ScratchHeap": "*",
+    "Utf8": "*",
+    "Logging": "*",
+    "hal": "*"
+  },
+  "build": {
+    "srcDir": "src"
+  }
+}

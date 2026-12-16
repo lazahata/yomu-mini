@@ -1,5 +1,5 @@
 Import("env")
 
-# CCFLAGS are emitted before CPPPATH. Epub.cpp includes "ts_picture.h" from
-# this directory, and that header includes the device PicturePage.h.
-env.Append(CCFLAGS=["-I" + env.subst("$PROJECT_DIR") + "/lib/Book"])
+# CCFLAGS are emitted before CPPPATH. Epub.cpp and Mobi.cpp include "ts_picture.h"
+# and Zip.cpp includes <puff.h> from lib/ingest/src.
+env.Append(CCFLAGS=["-I" + env.subst("$PROJECT_DIR") + "/lib/ingest/src"])

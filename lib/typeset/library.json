@@ -2,9 +2,8 @@
   "name": "typeset",
   "version": "0.1.0",
   "dependencies": {
-    "Utf8": "*",
-    "Logging": "*",
-    "hal": "*"
+    "ingest": "*",
+    "Logging": "*"
   },
   "build": {
     "srcDir": "src"

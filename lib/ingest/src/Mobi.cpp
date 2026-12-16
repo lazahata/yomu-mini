@@ -40,7 +40,7 @@ uint32_t pathHash(const char* path) {
 void cachePaths(const char* book, char* raw, size_t rawN, char* plan, size_t planN) {
   const unsigned long h = pathHash(book);
   snprintf(raw, rawN, "/.yomu/r_%08lx.ml", h);
-  snprintf(plan, planN, "/.yomu/p_%08lx.bin", h);
+  snprintf(plan, planN, "/.yomu/m_%08lx.bin", h);
 }
 
 bool readAt(HalFile& f, uint32_t off, void* dst, uint32_t n) {

@@ -8,6 +8,7 @@
     "BookFace": "*",
     "FreeInkFont": "*",
     "hal": "*",
+    "ingest": "*",
     "typeset": "*",
     "Gfx": "*",
     "EpdFont": "*",
