@@ -44,6 +44,12 @@ void removeFor(const char* bookPath) {
   drop("p");
   drop("i");
   drop("s");
+  drop("m");
+  snprintf(p, sizeof(p), "%s/r_%08lx.ml", Settings::kDir, static_cast<unsigned long>(h));
+  if (Storage.exists(p)) {
+    Storage.remove(p);
+    LOG_INF("CACHE", "Removed %s", p);
+  }
   // Page indexes are per face: t_<book>_<face>.bin
   char leafPrefix[16];
   snprintf(leafPrefix, sizeof(leafPrefix), "t_%08lx_", static_cast<unsigned long>(h));
@@ -86,7 +92,9 @@ unsigned clearAll() {
       continue;
     }
     const char tag = name[0];
-    const bool sidecar = name[1] == '_' && strchr("abtcpis", tag) != nullptr && strstr(name, ".bin") != nullptr;
+    const bool sidecar = name[1] == '_' &&
+                         ((strchr("abtcpism", tag) != nullptr && strstr(name, ".bin") != nullptr) ||
+                          (tag == 'r' && strstr(name, ".ml") != nullptr));
     const bool work = strcmp(name, "work.xhtml") == 0 || strcmp(name, "work.opf") == 0 ||
                       strcmp(name, "work.toc") == 0 || strcmp(name, "work.img") == 0 || strcmp(name, "work.idx") == 0;
     if (sidecar || work) {

@@ -7,6 +7,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <TypesetBook.h>
 #include <Utf8.h>
 
 #include <algorithm>
@@ -78,8 +79,7 @@ void BrowserScreen::load() {
       std::string row = name;
       row += '/';
       entries.push_back(std::move(row));
-    } else if (mode == Mode::Firmware ? hasExt(name, ".bin")
-                                     : (hasExt(name, ".txt") || hasExt(name, ".epub"))) {
+    } else if (mode == Mode::Firmware ? hasExt(name, ".bin") : TypesetBook::hasBookExt(name)) {
       entries.emplace_back(name);
     }
   }

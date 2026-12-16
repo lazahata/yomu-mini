@@ -9,6 +9,7 @@
 #include "ChapterInfo.h"
 #include "Epub.h"
 #include "Layout.h"
+#include "Mobi.h"
 #include "TextIr.h"
 
 class Gfx;
@@ -23,7 +24,7 @@ class TypesetBook {
   // ingests and lays out only the opening chapter; a resume lays out the chapter
   // that contains `resumeAtom` and leaves the rest for extendAhead().
   bool open(const char* path, ts::EpubBook::ProgressFn progress = nullptr, void* progressCtx = nullptr,
-            const char* fontPath = nullptr, uint32_t resumePage = 0, uint32_t resumeAtom = 0);
+            const char* fontPath = nullptr, uint32_t resumePage = 0, uint32_t resumeAtom = 0, int faceIndex = 0);
   void close();
   bool isOpen() const { return opened; }
 
@@ -82,6 +83,7 @@ class TypesetBook {
   char picturePath[64]{};
   const char* error = "not open";
   BookFace font;
+  BookFace gothic;
   ts::AtomReader atoms;
   ts::PageLayouter layouter;
   ts::LayoutOptions layoutOpt{};
@@ -128,7 +130,12 @@ class TypesetBook {
   uint8_t* pictureBits = nullptr;  // borrowed ScratchHeap page, valid only while painting
   uint16_t scratchPic = 0;         // id currently in pictureBits, including an inline crop
 
-  bool loadFont(const char* fontPath);
+  bool loadFont(const char* fontPath, int faceIndex);
+  void loadGothic(const char* primaryPath);
+  void releaseFaceMaps();
+  void releaseFaceFile();
+  bool reopenFaceFile();
+  bool reopenFaceMaps();
   enum class IndexStep { Ok, NeedAtoms, Done, Error };
 
   bool ingestTxt();
@@ -145,6 +152,7 @@ class TypesetBook {
   bool pageCovers(uint32_t atom) const;
   void freezeFront();
   void mergeToc(const ts::EpubBook& epub);
+  void mergeToc(const ts::MobiBook& mobi);
   bool loadCursor();
   bool saveCursor() const;
   void cursorPath(char* out, size_t outSize) const;

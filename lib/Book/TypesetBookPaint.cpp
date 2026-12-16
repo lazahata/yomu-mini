@@ -201,18 +201,103 @@ void inkTri(Gfx& gfx, const int cx, const int cy, int rad, const bool pointRight
   }
 }
 
-void inkFrame(Gfx& gfx, const int x, const int y, const int rw, const int rh, const int thick) {
+void inkFrame(Gfx& gfx, const int x, const int y, const int rw, const int rh, const int thick, const int sides) {
   if (rw <= 0 || rh <= 0 || thick <= 0) {
     return;
   }
-  if (thick * 2 >= rw || thick * 2 >= rh) {
+  const bool full = sides == 0 || (sides & 0x0F) == 0x0F;
+  if (full && (thick * 2 >= rw || thick * 2 >= rh)) {
     gfx.fillRect(x, y, rw, rh, true);
     return;
   }
-  gfx.fillRect(x, y, rw, thick, true);
-  gfx.fillRect(x, y + rh - thick, rw, thick, true);
-  gfx.fillRect(x, y, thick, rh, true);
-  gfx.fillRect(x + rw - thick, y, thick, rh, true);
+  if (full || (sides & ts::kBorderTop) != 0) {
+    gfx.fillRect(x, y, rw, thick, true);
+  }
+  if (full || (sides & ts::kBorderBottom) != 0) {
+    gfx.fillRect(x, y + rh - thick, rw, thick, true);
+  }
+  if (full || (sides & ts::kBorderLeft) != 0) {
+    gfx.fillRect(x, y, thick, rh, true);
+  }
+  if (full || (sides & ts::kBorderRight) != 0) {
+    gfx.fillRect(x + rw - thick, y, thick, rh, true);
+  }
+}
+
+// CSS px wins. An em or rem width is a percent of this glyph, or of the body em when ruleRoot is set.
+int cssThick(const ts::GlyphRun& g, const int bodyEm) {
+  if (g.rulePx > 0) {
+    return g.rulePx;
+  }
+  if (g.ruleEm == 0) {
+    return 0;
+  }
+  int ref = g.ruleRoot ? bodyEm : static_cast<int>(g.size);
+  if (ref < 1) {
+    ref = bodyEm > 0 ? bodyEm : 1;
+  }
+  int thick = ref * static_cast<int>(g.ruleEm) / 100;
+  if (thick < 1) {
+    thick = 1;
+  }
+  return thick;
+}
+
+// 1-bit ordered Bayer 4x4 stipple for CSS background shading. Density caps at
+// 4/16 (25%) so black kanji painted over a shaded box stay legible on 1-bit e-ink.
+void fillShade(Gfx& gfx, const int x, const int y, const int rw, const int rh, const uint8_t shade) {
+  if (rw <= 0 || rh <= 0 || shade < 2 || shade >= 250) {
+    return;
+  }
+  static constexpr uint8_t kBayer4[4][4] = {
+      {0, 8, 2, 10},
+      {12, 4, 14, 6},
+      {3, 11, 1, 9},
+      {15, 7, 13, 5},
+  };
+  const int dark = 255 - static_cast<int>(shade);
+  int level = (dark * 16 + 127) / 255;
+  if (level < 1) {
+    level = 1;
+  }
+  if (level > 4) {
+    level = 4;
+  }
+  for (int py = y; py < y + rh; ++py) {
+    const uint8_t* row = kBayer4[py & 3];
+    for (int px = x; px < x + rw; ++px) {
+      if (row[px & 3] < level) {
+        gfx.drawPixel(px, py, true);
+      }
+    }
+  }
+}
+
+void paintShades(Gfx& gfx, const ts::GlyphRun* runs, const uint16_t n, const int fallbackEm) {
+  for (uint16_t i = 0; i < n; ++i) {
+    const ts::GlyphRun& g = runs[i];
+    if (g.shade < 2 || ts::runPicture(g)) {
+      continue;
+    }
+    const bool vert = !ts::runRubyAbove(g);
+    const int em = g.size > 0 ? static_cast<int>(g.size) : fallbackEm;
+    const int adv = ts::runAdvance(g);
+    int x = g.x;
+    int y = g.y;
+    int rw = vert ? em : adv;
+    int rh = vert ? adv : em;
+    if (g.box != 0 && em > 0) {
+      int outset = em * 12 / 100;
+      if (outset < 1) {
+        outset = 1;
+      }
+      x -= outset;
+      y -= outset;
+      rw += outset * 2;
+      rh += outset * 2;
+    }
+    fillShade(gfx, x, y, rw, rh, g.shade);
+  }
 }
 
 int markRad(const int em, const int num, const int den) {
@@ -322,11 +407,27 @@ void paintBoxes(Gfx& gfx, const ts::GlyphRun* runs, const uint16_t n, const int 
     if (outset < 1) {
       outset = 1;
     }
-    int thick = em * 6 / 100;
+    int thick = cssThick(g, fallbackEm);
+    int sides = g.ruleSides;
+    for (uint16_t j = static_cast<uint16_t>(i + 1); j < n && (thick == 0 || sides == 0); ++j) {
+      const ts::GlyphRun& o = runs[j];
+      if (o.box != g.box || ts::runPicture(o)) {
+        continue;
+      }
+      if (thick == 0) {
+        thick = cssThick(o, fallbackEm);
+      }
+      if (sides == 0 && o.ruleSides != 0) {
+        sides = o.ruleSides;
+      }
+    }
+    if (thick < 1) {
+      thick = em * 6 / 100;
+    }
     if (thick < 1) {
       thick = 1;
     }
-    inkFrame(gfx, minX - outset, minY - outset, (maxX - minX) + outset * 2, (maxY - minY) + outset * 2, thick);
+    inkFrame(gfx, minX - outset, minY - outset, (maxX - minX) + outset * 2, (maxY - minY) + outset * 2, thick, sides);
   }
 }
 
@@ -375,6 +476,7 @@ void TypesetBook::paint(Gfx& gfx, const ReadFace::Plane plane) {
     const int dh = g.advance > 0 ? static_cast<int>(g.advance) : 1;
     blitPictureBox(gfx, pictureBits, pageW, pageH, fit.x, fit.y, fit.w, fit.h, g.x, g.y, dw, dh, plane);
   };
+  paintShades(gfx, loadedGlyphs, loadedCount, em);
   for (uint16_t i = 0; i < loadedCount; ++i) {
     const ts::GlyphRun& g = loadedGlyphs[i];
     if (ts::runPicture(g)) {
@@ -384,6 +486,21 @@ void TypesetBook::paint(Gfx& gfx, const ReadFace::Plane plane) {
     const bool vert = !ts::runRubyAbove(g);
     const int adv = ts::runAdvance(g);
     const bool tcyRun = ts::runTcy(g) && g.rubyCount > 1;
+    BookFace* ink = ((g.flags & ts::kRunGothic) != 0 && gothic.loaded()) ? &gothic : &font;
+    auto pickGlyph = [&](BookFace*& used, const uint32_t raw) -> uint16_t {
+      uint16_t id = used->glyphId(raw);
+      if (id == 0xFFFF) {
+        id = used->glyphId(fallbackCp(raw));
+      }
+      if (id == 0xFFFF && used != &font) {
+        used = &font;
+        id = font.glyphId(raw);
+        if (id == 0xFFFF) {
+          id = font.glyphId(fallbackCp(raw));
+        }
+      }
+      return id;
+    };
 
     if (tcyRun) {
       const int n = g.rubyCount;
@@ -394,23 +511,19 @@ void TypesetBook::paint(Gfx& gfx, const ReadFace::Plane plane) {
       const int y0 = g.y + (em - size) / 2;
       const int x0 = g.x + (em - size * n) / 2;
       for (int r = 0; r < n; ++r) {
-        uint16_t id = font.glyphId(g.ruby[r]);
-        if (id == 0xFFFF) {
-          id = font.glyphId(fallbackCp(g.ruby[r]));
-        }
+        BookFace* used = ink;
+        const uint16_t id = pickGlyph(used, g.ruby[r]);
         if (id != 0xFFFF) {
           if ((g.flags & ts::kRunBold) != 0) {
-            font.blitCell(gfx, x0 + r * size, y0, size, size, id, size, false, true, false, false, plane);
+            used->blitCell(gfx, x0 + r * size, y0, size, size, id, size, false, true, false, false, plane);
           } else {
-            font.blitBox(gfx, x0 + r * size, y0, id, size, plane);
+            used->blitBox(gfx, x0 + r * size, y0, id, size, plane);
           }
         }
       }
     } else {
-      uint16_t id = font.glyphId(g.cp);
-      if (id == 0xFFFF) {
-        id = font.glyphId(fallbackCp(g.cp));
-      }
+      BookFace* used = ink;
+      const uint16_t id = pickGlyph(used, g.cp);
       if (id != 0xFFFF) {
         const bool bold = (g.flags & ts::kRunBold) != 0;
         const bool half = (g.flags & ts::kRunHalfCell) != 0;
@@ -425,10 +538,10 @@ void TypesetBook::paint(Gfx& gfx, const ReadFace::Plane plane) {
           if (cellH < 1) {
             cellH = 1;
           }
-          font.blitCell(gfx, g.x, g.y, cellW, cellH, id, face, vert, bold, ts::runRotate90(g), ts::kinsokuYakumono(g.cp),
-                        plane);
+          used->blitCell(gfx, g.x, g.y, cellW, cellH, id, face, vert, bold, ts::runRotate90(g),
+                         ts::kinsokuYakumono(g.cp), plane);
         } else {
-          font.blit(gfx, g.x, g.y, id, false, ts::runRotate90(g), plane);
+          used->blit(gfx, g.x, g.y, id, false, ts::runRotate90(g), plane);
         }
       }
     }

@@ -8,7 +8,12 @@
 #include "core/Screen.h"
 
 class FontsScreen final : public Screen {
-  std::vector<std::string> names;
+  struct Entry {
+    std::string file;
+    std::string label;
+    uint8_t faceIndex = 0;
+  };
+  std::vector<Entry> entries;
   int index = 0;
   int window = 0;
   BookFace cjk;

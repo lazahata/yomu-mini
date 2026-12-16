@@ -29,7 +29,7 @@ class ReadFace {
   ReadFace(const ReadFace&) = delete;
   ReadFace& operator=(const ReadFace&) = delete;
 
-  bool load(const char* path, uint32_t lruMaxBytes = kLruBytes, bool wantRuby = true);
+  bool load(const char* path, uint32_t lruMaxBytes = kLruBytes, bool wantRuby = true, int faceIndex = 0);
   void close();
   bool loaded() const { return opened; }
   // Drop/restore the FreeType faces so EPUB ingest can use the heap. The file
@@ -132,6 +132,9 @@ class ReadFace {
   HalFile file;
   uint8_t* fileBytes = nullptr;
   uint32_t fileSize = 0;
+  int faceIndex_ = 0;
+  uint8_t* ttcHeader = nullptr;  // virtual SFNT header when faceIndex_ > 0 in a TTC (PSRAM, <= 1036 B)
+  uint16_t ttcHeaderLen = 0;
   uint32_t cacheBytes = 0;
   CacheSpan spans[kMaxSpans]{};
   uint8_t spanCount = 0;

@@ -4,7 +4,7 @@
 
 struct Settings {
   static constexpr uint32_t MAGIC = 0x48585443;  // "HXTC"
-  static constexpr uint16_t VERSION = 9;
+  static constexpr uint16_t VERSION = 10;
   static constexpr uint16_t kMinVersion = 3;
   static constexpr const char* kDir = "/.yomu";
   static constexpr const char* kPath = "/.yomu/settings.bin";
@@ -28,6 +28,7 @@ struct Settings {
   char fontFile[80]{};                    // empty, or a .ttf / .otf / .ttc basename in /.yomu/fonts/
   // Was the UI language. Kept so settings.bin stays the same size.
   uint8_t reservedLanguage = 0;
+  uint8_t fontFaceIndex = 0;              // face index within a .ttc collection (0 for single-face files)
 
   void load();
   void save() const;

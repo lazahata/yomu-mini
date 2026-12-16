@@ -22,7 +22,7 @@ class BookFace {
   BookFace(const BookFace&) = delete;
   BookFace& operator=(const BookFace&) = delete;
 
-  bool load(const char* path, uint32_t lruMaxBytes = ReadFace::kLruBytes, bool wantRuby = true);
+  bool load(const char* path, uint32_t lruMaxBytes = ReadFace::kLruBytes, bool wantRuby = true, int faceIndex = 0);
   void close();
   bool loaded() const { return static_cast<bool>(raster); }
   const char* lastError() const { return error; }
@@ -53,5 +53,6 @@ class BookFace {
  private:
   std::unique_ptr<ReadFace> raster;
   char key[192]{};
+  int faceIdx = 0;
   const char* error = "not loaded";
 };

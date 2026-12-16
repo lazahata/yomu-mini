@@ -1,4 +1,5 @@
 #include "ReadFace.h"
+#include "TtcUtil.h"
 
 #include <EpdFontFamily.h>
 #include <FontAlloc.h>
@@ -190,7 +191,18 @@ unsigned long ReadFace::streamRead(void* ctx, const unsigned long offset, unsign
   }
   unsigned long done = 0;
   while (done < count) {
-    const unsigned long pos = offset + done;
+    const unsigned long vpos = offset + done;
+    if (vpos < self->ttcHeaderLen) {
+      unsigned long n = count - done;
+      const unsigned long avail = self->ttcHeaderLen - vpos;
+      if (n > avail) {
+        n = avail;
+      }
+      memcpy(buffer + done, self->ttcHeader + vpos, n);
+      done += n;
+      continue;
+    }
+    const unsigned long pos = vpos - self->ttcHeaderLen;
     const uint8_t* hit = nullptr;
     unsigned long have = 0;
     for (uint8_t i = 0; i < self->spanCount; ++i) {
@@ -251,10 +263,11 @@ unsigned long ReadFace::streamRead(void* ctx, const unsigned long offset, unsign
   return done;
 }
 
-bool ReadFace::load(const char* path, const uint32_t lruMaxBytes, const bool wantRubyMap) {
+bool ReadFace::load(const char* path, const uint32_t lruMaxBytes, const bool wantRubyMap, const int faceIndex) {
   close();
   lruLimit = lruMaxBytes ? lruMaxBytes : kLruBytes;
   wantRuby = wantRubyMap;
+  faceIndex_ = faceIndex > 0 ? faceIndex : 0;
   emPx_ = kEmPx;
   rubyEmPx_ = kRubyEmPx;
   if (!path || path[0] == '\0') {
@@ -272,6 +285,22 @@ bool ReadFace::load(const char* path, const uint32_t lruMaxBytes, const bool wan
     error = "font tiny";
     close();
     return false;
+  }
+  if (faceIndex_ > 0) {
+    // At most 1036 bytes in PSRAM so FreeInkFont (hardcoded to face 0) opens TTC face N.
+    ttcHeader = static_cast<uint8_t*>(fiFontMalloc(ttc::kMaxVirtualHeader));
+    if (!ttcHeader) {
+      LOG_ERR("FONT", "OOM ttc header (%u B)", static_cast<unsigned>(ttc::kMaxVirtualHeader));
+      error = "out of memory";
+      close();
+      return false;
+    }
+    if (!ttc::buildVirtualHeader(file, fileSize, faceIndex_, ttcHeader, ttc::kMaxVirtualHeader, ttcHeaderLen)) {
+      LOG_ERR("FONT", "TTC face %d invalid in %s", faceIndex_, filepath);
+      error = "face index";
+      close();
+      return false;
+    }
   }
   // A contiguous file seeks in either direction without walking the FAT.
   // Uploads larger than the preallocate cap may still be fragmented.
@@ -296,7 +325,7 @@ bool ReadFace::load(const char* path, const uint32_t lruMaxBytes, const bool wan
   }
   opened = true;
   error = "";
-  LOG_INF("FONT", "Loaded %s %s %u KB em=%u ruby=%u", filepath, streamed ? "stream" : "resident",
+  LOG_INF("FONT", "Loaded %s#%d %s %u KB em=%u ruby=%u", filepath, faceIndex_, streamed ? "stream" : "resident",
           static_cast<unsigned>(fileSize / 1024), emPx_, rubyEmPx_);
   return true;
 }
@@ -305,6 +334,10 @@ void ReadFace::close() {
   opened = false;
   freeFaces();
   freeBytes();
+  fiFontFree(ttcHeader);
+  ttcHeader = nullptr;
+  ttcHeaderLen = 0;
+  faceIndex_ = 0;
   releaseFile();
   freeLru();
   fileSize = 0;
@@ -383,20 +416,10 @@ bool ReadFace::loadTableCache() {
   if (!file.isOpen() || fileSize < 12) {
     return true;
   }
-  uint8_t hdr[12]{};
-  if (!readFully(file, 0, hdr, sizeof(hdr))) {
-    return true;
-  }
   uint32_t sfnt = 0;
-  if (hdr[0] == 't' && hdr[1] == 't' && hdr[2] == 'c' && hdr[3] == 'f') {
-    if (be32at(hdr + 8) < 1) {
-      return true;
-    }
-    uint8_t ent[4]{};
-    if (!readFully(file, 12, ent, sizeof(ent))) {
-      return true;
-    }
-    sfnt = be32at(ent);
+  uint32_t numFonts = 0;
+  if (!ttc::resolveFace(file, fileSize, faceIndex_, sfnt, numFonts)) {
+    return true;
   }
   if (sfnt > fileSize || fileSize - sfnt < 12) {
     return true;
@@ -602,8 +625,10 @@ bool ReadFace::initFaces() {
   options.monochrome = true;
   options.stemDarkening = true;
   auto openFace = [&](freeink::font::FtFont& face, const uint16_t px) {
+    const bool useStream = streamed || ttcHeaderLen > 0;
+    const unsigned long vSize = static_cast<unsigned long>(fileSize) + ttcHeaderLen;
     const bool ok =
-        streamed ? face.initStream(&ReadFace::streamRead, this, fileSize, px) : face.init(fileBytes, fileSize, px);
+        useStream ? face.initStream(&ReadFace::streamRead, this, vSize, px) : face.init(fileBytes, fileSize, px);
     if (!ok) {
       return false;
     }
@@ -1486,7 +1511,8 @@ void ReadFace::loadVert() {
   if (!found || len < 10 || len > kMaxGsubBytes) {
     return;
   }
-  const uint8_t* hit = cachedRange(off, len);
+  const uint32_t rawOff = off >= ttcHeaderLen ? off - ttcHeaderLen : off;
+  const uint8_t* hit = cachedRange(rawOff, len);
   uint8_t* owned = nullptr;
   const uint8_t* view = hit;
   if (!view) {

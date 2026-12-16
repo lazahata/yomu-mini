@@ -40,6 +40,9 @@ void Settings::load() {
   if (loaded.version < 9) {
     loaded.reservedLanguage = 0;
   }
+  if (loaded.version < 10) {
+    loaded.fontFaceIndex = 0;
+  }
   loaded.version = VERSION;
   *this = loaded;
   lastBookPath[sizeof(lastBookPath) - 1] = '\0';
@@ -56,9 +59,9 @@ void Settings::load() {
     clockUtcOffsetQ = 48;
   }
   LOG_INF("SET",
-          "Loaded gyroOff=%u sec sleep=%u refresh=%u night=%u tilt=%u clock=%u tzq=%u font='%s' last='%s'",
+          "Loaded gyroOff=%u sec sleep=%u refresh=%u night=%u tilt=%u clock=%u tzq=%u font='%s'#%u last='%s'",
           gyroAutoOffSeconds, trueSleepMinutes, refreshEveryNPages, nightMode, tiltPageTurn, clockHasBeenSynced,
-          clockUtcOffsetQ, fontFile, lastBookPath);
+          clockUtcOffsetQ, fontFile, fontFaceIndex, lastBookPath);
 }
 
 void Settings::save() const {

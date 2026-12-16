@@ -5,19 +5,20 @@
 
 #include <cstdio>
 
-bool BookFace::load(const char* path, const uint32_t lruMaxBytes, const bool wantRuby) {
+bool BookFace::load(const char* path, const uint32_t lruMaxBytes, const bool wantRuby, const int faceIndex) {
   close();
   if (!path || path[0] == '\0') {
     error = "font missing";
     return false;
   }
   snprintf(key, sizeof(key), "%s", path);
+  faceIdx = faceIndex > 0 ? faceIndex : 0;
   raster = makeUniqueNoThrow<ReadFace>();
   if (!raster) {
     error = "out of memory";
     return false;
   }
-  if (!raster->load(path, lruMaxBytes, wantRuby)) {
+  if (!raster->load(path, lruMaxBytes, wantRuby, faceIdx)) {
     error = raster->lastError();
     raster.reset();
     return false;
@@ -28,6 +29,7 @@ bool BookFace::load(const char* path, const uint32_t lruMaxBytes, const bool wan
 void BookFace::close() {
   raster.reset();
   key[0] = '\0';
+  faceIdx = 0;
   error = "not loaded";
 }
 
@@ -123,6 +125,9 @@ void BookFace::metricsId(char* out, const size_t outSize) const {
   for (const unsigned char* p = reinterpret_cast<const unsigned char*>(key); *p; ++p) {
     h ^= *p;
     h *= 16777619u;
+  }
+  if (faceIdx > 0) {
+    h ^= static_cast<uint32_t>(faceIdx) * 0x9E3779B9u;
   }
   snprintf(out, outSize, "%08lx", static_cast<unsigned long>(h));
 }

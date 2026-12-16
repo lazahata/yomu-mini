@@ -27,6 +27,10 @@ bool endsWithI(const char* name, const char* ext) {
   return true;
 }
 
+bool isPalmBook(const char* path) {
+  return path && (endsWithI(path, ".mobi") || endsWithI(path, ".azw3") || endsWithI(path, ".azw"));
+}
+
 uint32_t fileSizeOf(const char* path) {
   HalFile f;
   if (!path || !Storage.openFileForRead("TS", path, f)) {
@@ -367,16 +371,18 @@ bool TypesetBook::peekAtom(const uint32_t globalPage, uint32_t& atom) const {
   return atom >= 4;
 }
 
-void TypesetBook::mergeToc(const ts::EpubBook& epub) {
-  if (epub.tocCount() == 0) {
+namespace {
+template <typename BookT, typename MarkT>
+void mergeTocImpl(const BookT& book, std::vector<MarkT>& chapterMarks) {
+  if (book.tocCount() == 0) {
     return;
   }
-  if (chapterMarks.capacity() < epub.tocCount()) {
-    chapterMarks.reserve(epub.tocCount());
+  if (chapterMarks.capacity() < book.tocCount()) {
+    chapterMarks.reserve(book.tocCount());
   }
   std::vector<uint8_t> used(chapterMarks.size(), 0);
-  for (uint16_t i = 0; i < epub.tocCount(); ++i) {
-    const auto& t = epub.toc(i);
+  for (uint16_t i = 0; i < book.tocCount(); ++i) {
+    const auto& t = book.toc(i);
     if (t.title[0] == 0) {
       continue;
     }
@@ -391,7 +397,7 @@ void TypesetBook::mergeToc(const ts::EpubBook& epub) {
       }
     }
     if (found < 0) {
-      ChapterMark m;
+      MarkT m;
       m.atomOff = t.atomOff;
       m.spine = t.spine;
       snprintf(m.name, sizeof(m.name), "%s", t.title);
@@ -406,7 +412,7 @@ void TypesetBook::mergeToc(const ts::EpubBook& epub) {
       chapterMarks.push_back(m);
       continue;
     }
-    ChapterMark& mark = chapterMarks[static_cast<size_t>(found)];
+    MarkT& mark = chapterMarks[static_cast<size_t>(found)];
     if (t.atomOff != 0xFFFFFFFFu) {
       mark.atomOff = t.atomOff;
     }
@@ -415,6 +421,11 @@ void TypesetBook::mergeToc(const ts::EpubBook& epub) {
     }
   }
 }
+}  // namespace
+
+void TypesetBook::mergeToc(const ts::EpubBook& epub) { mergeTocImpl(epub, chapterMarks); }
+
+void TypesetBook::mergeToc(const ts::MobiBook& mobi) { mergeTocImpl(mobi, chapterMarks); }
 
 bool TypesetBook::reopenAtoms() {
   atoms.close();
@@ -453,11 +464,13 @@ bool TypesetBook::reopenIndex() {
 }
 
 bool TypesetBook::ingestSlice(const uint16_t maxSpines, ts::EpubBook::ProgressFn progress, void* progressCtx) {
-  if (ingestDone || !endsWithI(filepath, ".epub")) {
+  const bool epubFile = endsWithI(filepath, ".epub");
+  const bool palmFile = isPalmBook(filepath);
+  if (ingestDone || (!epubFile && !palmFile)) {
     return false;
   }
-  font.releaseMaps();
-  font.releaseFile();
+  releaseFaceMaps();
+  releaseFaceFile();
   atoms.close();
   atomsLive = false;
   if (indexFile) {
@@ -465,43 +478,59 @@ bool TypesetBook::ingestSlice(const uint16_t maxSpines, ts::EpubBook::ProgressFn
     indexFile.close();
   }
 
-  ts::EpubBook epub;
   const uint16_t slice = maxSpines == 0 ? 1 : maxSpines;
   const bool append = atomBytes >= 4;
   const bool firstSlice = nextSpine == 0;
   // A vertical book stays vertical. A later image or untitled file must not
   // put the package's horizontal-lr back.
-  if (!firstSlice && layoutOpt.mode == ts::WritingMode::VerticalRl) {
-    epub.preferVertical();
+  const bool keepVertical = !firstSlice && layoutOpt.mode == ts::WritingMode::VerticalRl;
+  bool ok = false;
+  const char* bookError = nullptr;
+  auto take = [&](auto& book) {
+    if (ok) {
+      if (book.title()[0]) {
+        snprintf(bookTitle, sizeof(bookTitle), "%s", book.title());
+      }
+      if (firstSlice || book.bookMode() == ts::WritingMode::VerticalRl) {
+        layoutOpt.mode = book.bookMode();
+      }
+      nextSpine = book.ingestedEnd();
+      spineCount = book.spineCount();
+      atomBytes = fileSizeOf(atomPath);
+      sourceSize = atomBytes;
+      ingestDone = spineCount > 0 && nextSpine >= spineCount;
+      if (atomBytes > indexedAtom) {
+        coversEnd = false;
+      }
+      mergeToc(book);
+      saveCursor();
+    }
+    bookError = book.lastError();
+    book.close();
+  };
+  if (epubFile) {
+    ts::EpubBook epub;
+    if (keepVertical) {
+      epub.preferVertical();
+    }
+    ok = epub.open(filepath, atomPath, progress, progressCtx, static_cast<uint16_t>(layoutOpt.width),
+                   static_cast<uint16_t>(layoutOpt.height), picturePath, nextSpine, slice, append, atomBytes);
+    take(epub);
+  } else {
+    ts::MobiBook mobi;
+    if (keepVertical) {
+      mobi.preferVertical();
+    }
+    ok = mobi.open(filepath, atomPath, progress, progressCtx, static_cast<uint16_t>(layoutOpt.width),
+                   static_cast<uint16_t>(layoutOpt.height), picturePath, nextSpine, slice, append, atomBytes);
+    take(mobi);
   }
-  const bool ok = epub.open(filepath, atomPath, progress, progressCtx, static_cast<uint16_t>(layoutOpt.width),
-                            static_cast<uint16_t>(layoutOpt.height), picturePath, nextSpine, slice, append, atomBytes);
-  if (ok) {
-    if (epub.title()[0]) {
-      snprintf(bookTitle, sizeof(bookTitle), "%s", epub.title());
-    }
-    if (firstSlice || epub.bookMode() == ts::WritingMode::VerticalRl) {
-      layoutOpt.mode = epub.bookMode();
-    }
-    nextSpine = epub.ingestedEnd();
-    spineCount = epub.spineCount();
-    atomBytes = fileSizeOf(atomPath);
-    sourceSize = atomBytes;
-    ingestDone = spineCount > 0 && nextSpine >= spineCount;
-    if (atomBytes > indexedAtom) {
-      coversEnd = false;
-    }
-    mergeToc(epub);
-    saveCursor();
-  }
-  const char* epubError = epub.lastError();
-  epub.close();
-  if (!font.reopenFile() || !font.restoreMaps()) {
+  if (!reopenFaceFile() || !reopenFaceMaps()) {
     error = "font maps";
     return false;
   }
   if (!ok) {
-    error = epubError && epubError[0] ? epubError : "epub";
+    error = bookError && bookError[0] ? bookError : (palmFile ? "mobi" : "epub");
     reopenAtoms();
     reopenIndex();
     return false;

@@ -103,6 +103,36 @@ bool endsWithI(const char* name, const char* ext) {
   return true;
 }
 
+bool isPalmBook(const char* path) {
+  return path && (endsWithI(path, ".mobi") || endsWithI(path, ".azw3") || endsWithI(path, ".azw"));
+}
+
+bool containsI(const char* hay, const char* needle) {
+  if (!hay || !needle || !needle[0]) {
+    return false;
+  }
+  const size_t nlen = strlen(needle);
+  for (const char* p = hay; *p; ++p) {
+    size_t i = 0;
+    while (i < nlen && p[i]) {
+      char a = p[i];
+      char b = needle[i];
+      if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+      if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+      if (a != b) break;
+      ++i;
+    }
+    if (i == nlen) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool isFontFile(const char* name) {
+  return name && name[0] != '.' && (endsWithI(name, ".ttf") || endsWithI(name, ".otf") || endsWithI(name, ".ttc"));
+}
+
 void copyBasename(char* out, const size_t outSize, const char* path) {
   const char* slash = strrchr(path, '/');
   const char* name = slash ? slash + 1 : path;
@@ -153,7 +183,7 @@ void appendHeadingCp(char* name, int& n, const uint32_t cp) {
 }  // namespace
 
 bool TypesetBook::hasBookExt(const char* path) {
-  return path && (endsWithI(path, ".txt") || endsWithI(path, ".epub"));
+  return path && (endsWithI(path, ".txt") || endsWithI(path, ".epub") || isPalmBook(path));
 }
 
 void TypesetBook::indexPath(char* out, const size_t outSize) const {
@@ -166,21 +196,90 @@ void TypesetBook::chapterPath(char* out, const size_t outSize) const {
   snprintf(out, outSize, "/.yomu/c_%08lx.bin", static_cast<unsigned long>(pathHash(filepath)));
 }
 
-bool TypesetBook::loadFont(const char* fontPath) {
+bool TypesetBook::loadFont(const char* fontPath, const int faceIndex) {
   if (!fontPath || fontPath[0] == '\0') {
     error = "font missing";
     return false;
   }
-  LOG_INF("TS", "Font %s", fontPath);
-  if (!font.load(fontPath)) {
+  LOG_INF("TS", "Font %s#%d", fontPath, faceIndex);
+  if (!font.load(fontPath, ReadFace::kLruBytes, true, faceIndex)) {
     error = font.lastError()[0] ? font.lastError() : "font missing";
     return false;
+  }
+  loadGothic(fontPath);
+  return true;
+}
+
+void TypesetBook::loadGothic(const char* primaryPath) {
+  gothic.close();
+  HalFile dir = Storage.open("/.yomu/fonts");
+  if (!dir || !dir.isDirectory()) {
+    return;
+  }
+  char name[HalFile::kMaxNameBytes];
+  char candidate[192]{};
+  for (HalFile file = dir.openNextFile(); file; file = dir.openNextFile()) {
+    if (file.isDirectory() || file.getName(name, sizeof(name)) == 0) {
+      continue;
+    }
+    if (!isFontFile(name) || (!containsI(name, "gothic") && !containsI(name, "sans"))) {
+      continue;
+    }
+    snprintf(candidate, sizeof(candidate), "/.yomu/fonts/%s", name);
+    if (primaryPath && strcmp(candidate, primaryPath) == 0) {
+      candidate[0] = '\0';
+      continue;
+    }
+    break;
+  }
+  dir = HalFile();
+  if (candidate[0] == '\0') {
+    return;
+  }
+  if (gothic.load(candidate, ReadFace::kUiLruBytes, false)) {
+    LOG_INF("TS", "Gothic %s", candidate);
+  } else {
+    LOG_INF("TS", "Gothic skipped (%s)", gothic.lastError());
+    gothic.close();
+  }
+}
+
+void TypesetBook::releaseFaceMaps() {
+  font.releaseMaps();
+  if (gothic.loaded()) {
+    gothic.releaseMaps();
+  }
+}
+
+void TypesetBook::releaseFaceFile() {
+  font.releaseFile();
+  if (gothic.loaded()) {
+    gothic.releaseFile();
+  }
+}
+
+bool TypesetBook::reopenFaceFile() {
+  if (!font.reopenFile()) {
+    return false;
+  }
+  if (gothic.loaded() && !gothic.reopenFile()) {
+    gothic.close();
+  }
+  return true;
+}
+
+bool TypesetBook::reopenFaceMaps() {
+  if (!font.restoreMaps()) {
+    return false;
+  }
+  if (gothic.loaded() && !gothic.restoreMaps()) {
+    gothic.close();
   }
   return true;
 }
 
 bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void* progressCtx, const char* fontPath,
-                      const uint32_t resumePage, const uint32_t resumeAtom) {
+                      const uint32_t resumePage, const uint32_t resumeAtom, const int faceIndex) {
   close();
   if (!path || path[0] == '\0') {
     error = "no path";
@@ -197,7 +296,7 @@ bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void
   ScratchHeap::release();
 
   const unsigned long tFont = millis();
-  if (!loadFont(fontPath)) {
+  if (!loadFont(fontPath, faceIndex)) {
     LOG_ERR("TS", "Font load failed: %s", error);
     return false;
   }
@@ -230,7 +329,7 @@ bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void
   const uint32_t primarySize = fileSizeOf(primary);
   snprintf(atomPath, sizeof(atomPath), "%s", primary);
   sourceSize = primarySize;
-  const bool epub = endsWithI(filepath, ".epub");
+  const bool sliced = endsWithI(filepath, ".epub") || isPalmBook(filepath);
   char cursorFile[64];
   cursorPath(cursorFile, sizeof(cursorFile));
   const bool cursorPresent = Storage.exists(cursorFile);
@@ -296,7 +395,7 @@ bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void
     }
   } else {
     dropPartialCache();
-    font.releaseFile();
+    releaseFaceFile();
     if (!replaceAtomFile(atomPath)) {
       const char* other = strcmp(atomPath, primary) == 0 ? alt : primary;
       if (replaceAtomFile(other)) {
@@ -310,7 +409,7 @@ bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void
     }
     rebuilt = true;
     const unsigned long tIngest = millis();
-    if (epub) {
+    if (sliced) {
       if (!ingestSlice(1, progress, progressCtx)) {
         close();
         return false;
@@ -396,6 +495,7 @@ void TypesetBook::close() {
   atoms.close();
   atomsLive = false;
   font.close();
+  gothic.close();
   indexFile.close();
   nPages = 0;
   indexBufN = 0;
@@ -429,7 +529,7 @@ void TypesetBook::close() {
 }
 
 bool TypesetBook::ingestTxt() {
-  font.releaseFile();
+  releaseFaceFile();
   HalFile in;
   if (!Storage.openFileForRead("TS", filepath, in)) {
     error = "text missing";
@@ -488,7 +588,7 @@ bool TypesetBook::ingestTxt() {
   }
   finishHead();
   w.close();
-  if (!font.reopenFile()) {
+  if (!reopenFaceFile()) {
     error = "font maps";
     return false;
   }
@@ -499,8 +599,8 @@ bool TypesetBook::ingestTxt() {
 }
 
 bool TypesetBook::ingestEpub(ts::EpubBook::ProgressFn progress, void* progressCtx) {
-  font.releaseMaps();
-  font.releaseFile();
+  releaseFaceMaps();
+  releaseFaceFile();
   ts::EpubBook epub;
   const bool ok = epub.open(filepath, atomPath, progress, progressCtx, static_cast<uint16_t>(layoutOpt.width),
                             static_cast<uint16_t>(layoutOpt.height), picturePath);
@@ -526,7 +626,7 @@ bool TypesetBook::ingestEpub(ts::EpubBook::ProgressFn progress, void* progressCt
   const char* epubError = epub.lastError();
   // The zip table and the spine sit in the same hole the font cmap needs.
   epub.close();
-  if (!font.reopenFile() || !font.restoreMaps()) {
+  if (!reopenFaceFile() || !reopenFaceMaps()) {
     error = "font maps";
     return false;
   }
@@ -710,10 +810,20 @@ bool TypesetBook::atomCacheFresh() const {
       return false;  // older than IRAB; picture size and 囲み罫 are not in the record
     }
   }
+  if (isPalmBook(filepath)) {
+    char plan[64];
+    snprintf(plan, sizeof(plan), "/.yomu/m_%08lx.bin", static_cast<unsigned long>(pathHash(filepath)));
+    HalFile planFile;
+    uint8_t planMag[4];
+    if (!Storage.openFileForRead("TS", plan, planFile) || planFile.read(planMag, 4) != 4 ||
+        memcmp(planMag, ts::MobiBook::kPlanMagic, 4) != 0) {
+      return false;
+    }
+  }
   // A cache-clear used to leave a file of page-breaks, about one byte each.
-  // A real cover book is that small too, and its PIC2 header says so.
+  // A real cover book is that small too, and its PIC3 header says so.
   // A resumed slice is also small until the next chapter is appended.
-  if (!cursorOk && endsWithI(filepath, ".epub") && sourceSize < 2048 &&
+  if (!cursorOk && (endsWithI(filepath, ".epub") || isPalmBook(filepath)) && sourceSize < 2048 &&
       !pictureSidecarFresh(picturePath, static_cast<uint16_t>(layoutOpt.width),
                            static_cast<uint16_t>(layoutOpt.height))) {
     return false;
@@ -901,10 +1011,26 @@ bool TypesetBook::layoutPage(const uint32_t pageIndex) {
   const unsigned long tWarm = millis();
   uint16_t ids[ts::PageLayouter::kMaxGlyphs];
   uint16_t nIds = 0;
+  uint16_t gIds[ts::PageLayouter::kMaxGlyphs];
+  uint16_t nGids = 0;
+  const bool haveGothic = gothic.loaded();
   for (uint16_t i = 0; i < loadedCount; ++i) {
-    const uint16_t id = font.glyphId(loadedGlyphs[i].cp);
-    if (id != 0xFFFF && nIds < ts::PageLayouter::kMaxGlyphs) {
-      ids[nIds++] = id;
+    const bool useGothic = haveGothic && (loadedGlyphs[i].flags & ts::kRunGothic) != 0;
+    if (useGothic) {
+      const uint16_t gid = gothic.glyphId(loadedGlyphs[i].cp);
+      if (gid != 0xFFFF && nGids < ts::PageLayouter::kMaxGlyphs) {
+        gIds[nGids++] = gid;
+      } else {
+        const uint16_t id = font.glyphId(loadedGlyphs[i].cp);
+        if (id != 0xFFFF && nIds < ts::PageLayouter::kMaxGlyphs) {
+          ids[nIds++] = id;
+        }
+      }
+    } else {
+      const uint16_t id = font.glyphId(loadedGlyphs[i].cp);
+      if (id != 0xFFFF && nIds < ts::PageLayouter::kMaxGlyphs) {
+        ids[nIds++] = id;
+      }
     }
     for (uint8_t r = 0; r < loadedGlyphs[i].rubyCount && nIds < ts::PageLayouter::kMaxGlyphs; ++r) {
       const uint16_t rid = font.glyphId(loadedGlyphs[i].ruby[r]);
@@ -915,6 +1041,9 @@ bool TypesetBook::layoutPage(const uint32_t pageIndex) {
   }
   font.prewarm(ids, nIds, false);
   font.prewarm(ids, nIds, true);
+  if (nGids > 0) {
+    gothic.prewarm(gIds, nGids, false);
+  }
   LOG_INF("TS", "time layout %lums prewarm %lums glyphs=%u ids=%u page=%lu", layMs, millis() - tWarm, loadedCount, nIds,
           static_cast<unsigned long>(pageIndex + 1));
   return true;

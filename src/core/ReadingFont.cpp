@@ -57,6 +57,7 @@ void ReadingFont::migrate() {
   if (settings.fontFile[0] != '\0' && !isFontFilename(settings.fontFile)) {
     LOG_INF("FONT", "Dropping %s", settings.fontFile);
     settings.fontFile[0] = '\0';
+    settings.fontFaceIndex = 0;
     settings.save();
   }
 }
@@ -119,7 +120,9 @@ bool ReadingFont::activePath(char* out, const size_t outSize) {
   return false;
 }
 
-bool ReadingFont::setActive(const char* filename) {
+uint8_t ReadingFont::activeFaceIndex() { return settings.fontFaceIndex; }
+
+bool ReadingFont::setActive(const char* filename, const uint8_t faceIndex) {
   char name[kMaxFileName + 1];
   if (!copyFilename(name, sizeof(name), filename)) {
     return false;
@@ -131,8 +134,9 @@ bool ReadingFont::setActive(const char* filename) {
     return false;
   }
   snprintf(settings.fontFile, sizeof(settings.fontFile), "%s", name);
+  settings.fontFaceIndex = faceIndex;
   settings.save();
-  LOG_INF("FONT", "Active %s", name);
+  LOG_INF("FONT", "Active %s#%u", name, faceIndex);
   return true;
 }
 
@@ -141,5 +145,5 @@ bool ReadingFont::loadUi(BookFace& font) {
   if (!activePath(path, sizeof(path))) {
     return false;
   }
-  return font.load(path, ReadFace::kUiLruBytes, false);
+  return font.load(path, ReadFace::kUiLruBytes, false, settings.fontFaceIndex);
 }

@@ -4,6 +4,7 @@
 #include <Gfx.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <TtcUtil.h>
 #include <Utf8.h>
 
 #include <algorithm>
@@ -19,8 +20,8 @@
 FontsScreen::FontsScreen(Gfx& gfx, MappedInput& input) : Screen("Fonts", gfx, input) {}
 
 void FontsScreen::load() {
-  names.clear();
-  names.reserve(32);
+  entries.clear();
+  entries.reserve(32);
   std::vector<std::string> files;
   files.reserve(32);
   HalFile dir = Storage.open(ReadingFont::kDir);
@@ -39,19 +40,51 @@ void FontsScreen::load() {
       }
     }
   }
+  dir = HalFile();
   std::sort(files.begin(), files.end());
-  for (auto& file : files) {
-    names.push_back(std::move(file));
+  for (const auto& file : files) {
+    char path[192];
+    ReadingFont::makePath(path, sizeof(path), file.c_str());
+    ttc::FaceEntry faces[16]{};
+    const int nFaces = ttc::inspectCollection(path, faces, 16);
+    if (nFaces > 1) {
+      for (int f = 0; f < nFaces && entries.size() < 64; ++f) {
+        Entry e;
+        e.file = file;
+        e.faceIndex = faces[f].index;
+        char lbl[96];
+        if (faces[f].name[0]) {
+          snprintf(lbl, sizeof(lbl), "%s #%u", faces[f].name, faces[f].index);
+        } else {
+          snprintf(lbl, sizeof(lbl), "%s #%u", file.c_str(), faces[f].index);
+        }
+        e.label = lbl;
+        entries.push_back(std::move(e));
+      }
+    } else if (nFaces == 1) {
+      Entry e;
+      e.file = file;
+      e.faceIndex = faces[0].index;
+      e.label = faces[0].name[0] ? std::string(faces[0].name) : file;
+      entries.push_back(std::move(e));
+    } else {
+      Entry e;
+      e.file = file;
+      e.label = file;
+      e.faceIndex = 0;
+      entries.push_back(std::move(e));
+    }
   }
   index = 0;
-  for (size_t i = 0; i < names.size(); ++i) {
-    if (strcmp(names[i].c_str(), settings.fontFile) == 0) {
+  for (size_t i = 0; i < entries.size(); ++i) {
+    if (strcmp(entries[i].file.c_str(), settings.fontFile) == 0 && entries[i].faceIndex == settings.fontFaceIndex) {
       index = static_cast<int>(i);
       break;
     }
   }
   window = 0;
-  LOG_INF("FONT", "%u faces, active='%s'", static_cast<unsigned>(names.size()), settings.fontFile);
+  LOG_INF("FONT", "%u faces, active='%s'#%u", static_cast<unsigned>(entries.size()), settings.fontFile,
+          settings.fontFaceIndex);
 }
 
 void FontsScreen::loadCjk() {
@@ -77,10 +110,11 @@ void FontsScreen::onExit() {
 }
 
 void FontsScreen::activate() {
-  if (names.empty()) {
+  if (entries.empty()) {
     return;
   }
-  if (!ReadingFont::setActive(names[static_cast<size_t>(index)].c_str())) {
+  const Entry& e = entries[static_cast<size_t>(index)];
+  if (!ReadingFont::setActive(e.file.c_str(), e.faceIndex)) {
     return;
   }
   finish();
@@ -91,7 +125,7 @@ void FontsScreen::loop() {
     finish();
     return;
   }
-  const int count = static_cast<int>(names.size());
+  const int count = static_cast<int>(entries.size());
   if (ui::applyDelta(index, input.consumeNavigationDelta(), count)) {
     requestUpdate();
   } else if (count > 0 && input.wasReleased(MappedInput::Button::Confirm)) {
@@ -106,7 +140,7 @@ void FontsScreen::render() {
   const int rowH = gfx.lineHeight(FONT_UI) + 8;
   const int top = 40;
   const int rows = (gfx.height() - top - 24) / rowH;
-  if (names.empty()) {
+  if (entries.empty()) {
     gfx.drawCenteredText(FONT_UI, gfx.height() / 2, uiText::noFonts);
     gfx.drawCenteredText(FONT_UI, gfx.height() / 2 + 28, uiText::uploadFontHint);
     presentUi();
@@ -114,11 +148,12 @@ void FontsScreen::render() {
   }
 
   ui::followWindow(window, index, rows);
-  const int last = std::min(window + rows, static_cast<int>(names.size()));
+  const int last = std::min(window + rows, static_cast<int>(entries.size()));
   char row[96];
   auto fillRow = [&](const int i) {
-    const char* name = names[static_cast<size_t>(i)].c_str();
-    snprintf(row, sizeof(row), "%s%s", strcmp(name, settings.fontFile) == 0 ? "* " : "", name);
+    const Entry& e = entries[static_cast<size_t>(i)];
+    const bool active = strcmp(e.file.c_str(), settings.fontFile) == 0 && e.faceIndex == settings.fontFaceIndex;
+    snprintf(row, sizeof(row), "%s%s", active ? "* " : "", e.label.c_str());
   };
   if (cjk.loaded()) {
     const EpdFontFamily* ui = gfx.font(FONT_UI);

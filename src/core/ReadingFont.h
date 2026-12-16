@@ -19,7 +19,8 @@ void makePath(char* out, size_t outSize, const char* filename);
 
 // Path BookFace::load understands. False when nothing usable is selected.
 bool activePath(char* out, size_t outSize);
-bool setActive(const char* filename);
+uint8_t activeFaceIndex();
+bool setActive(const char* filename, uint8_t faceIndex = 0);
 bool loadUi(BookFace& font);
 
 }  // namespace ReadingFont
