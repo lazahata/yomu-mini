@@ -31,6 +31,7 @@ When bumping an IR, plan, or index layout assumption, bump its magic so stale ca
   - Background `shade` (`2..255`) paints before glyphs using ordered 8×8 Bayer stippling capped at 16/64 (25%) density so black kanji on top stay legible.
   - `kRunGothic` uses the optional secondary gothic `BookFace` (auto-discovered from `/.yomu/fonts/` when a filename contains `gothic` or `sans` and differs from the primary face; 128 KB LRU, no ruby), falling back to the primary face per glyph.
 - `PicturePage.cpp` / `PictureDither.h` parse JPEG EXIF orientation (`1..8`), classify fitted images (`isLineArtImage`: mid-tones `<= 1/12` → `cutRow` at `<= 173`; photos → Floyd–Steinberg `ditherRow` with pure white/black margin clamping).
+- Body em size (`settings.fontEmPx`: 34/37/40/44/48) and text vertical margin (`settings.topMarginPx`: 0/16/32; full-page pictures remain full bleed) are mixed into the page-index filename hash in `TypesetBook::indexPath()`.
 
 ## Fonts and `.ttc` Collections
 

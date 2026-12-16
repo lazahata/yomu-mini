@@ -15,6 +15,9 @@
   X(on, "オン")                                         \
   X(off, "オフ")                                        \
   X(readingFont, "本文フォント")                        \
+  X(fontSizePx, "文字サイズ: %upx")                     \
+  X(topMarginNone, "上下余白: なし")                    \
+  X(topMarginPx, "上下余白: %upx")                      \
   X(tiltPageTurn, "傾きでページ送り: %s")               \
   X(gyroAutoOffNone, "ジャイロ自動オフ: なし")          \
   X(gyroAutoOffSec, "ジャイロ自動オフ: %u秒")           \

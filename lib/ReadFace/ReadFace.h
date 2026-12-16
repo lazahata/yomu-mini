@@ -27,7 +27,8 @@ class ReadFace {
   ReadFace(const ReadFace&) = delete;
   ReadFace& operator=(const ReadFace&) = delete;
 
-  bool load(const char* path, uint32_t lruMaxBytes = kLruBytes, bool wantRuby = true, int faceIndex = 0);
+  bool load(const char* path, uint32_t lruMaxBytes = kLruBytes, bool wantRuby = true, int faceIndex = 0,
+            uint8_t emPx = kEmPx);
   void close();
   bool loaded() const { return opened; }
   // Drop/restore the FreeType faces so EPUB ingest can use the heap. The file

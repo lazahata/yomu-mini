@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -189,6 +190,16 @@ bool TypesetBook::hasBookExt(const char* path) {
 void TypesetBook::indexPath(char* out, const size_t outSize) const {
   char face[9] = "00000000";
   font.metricsId(face, sizeof(face));
+  if (layoutOpt.em != ReadFace::kEmPx || layoutOpt.margin != 0) {
+    uint32_t h = static_cast<uint32_t>(strtoul(face, nullptr, 16));
+    if (layoutOpt.em != ReadFace::kEmPx) {
+      h ^= static_cast<uint32_t>(layoutOpt.em) * 0x85EBCA6Bu;
+    }
+    if (layoutOpt.margin != 0) {
+      h ^= static_cast<uint32_t>(layoutOpt.margin) * 0xC2B2AE35u;
+    }
+    snprintf(face, sizeof(face), "%08lx", static_cast<unsigned long>(h));
+  }
   snprintf(out, outSize, "/.yomu/t_%08lx_%s.bin", static_cast<unsigned long>(pathHash(filepath)), face);
 }
 
@@ -196,21 +207,21 @@ void TypesetBook::chapterPath(char* out, const size_t outSize) const {
   snprintf(out, outSize, "/.yomu/c_%08lx.bin", static_cast<unsigned long>(pathHash(filepath)));
 }
 
-bool TypesetBook::loadFont(const char* fontPath, const int faceIndex) {
+bool TypesetBook::loadFont(const char* fontPath, const int faceIndex, const uint8_t emPx) {
   if (!fontPath || fontPath[0] == '\0') {
     error = "font missing";
     return false;
   }
-  LOG_INF("TS", "Font %s#%d", fontPath, faceIndex);
-  if (!font.load(fontPath, ReadFace::kLruBytes, true, faceIndex)) {
+  LOG_INF("TS", "Font %s#%d em=%u", fontPath, faceIndex, emPx);
+  if (!font.load(fontPath, ReadFace::kLruBytes, true, faceIndex, emPx)) {
     error = font.lastError()[0] ? font.lastError() : "font missing";
     return false;
   }
-  loadGothic(fontPath);
+  loadGothic(fontPath, emPx);
   return true;
 }
 
-void TypesetBook::loadGothic(const char* primaryPath) {
+void TypesetBook::loadGothic(const char* primaryPath, const uint8_t emPx) {
   gothic.close();
   HalFile dir = Storage.open("/.yomu/fonts");
   if (!dir || !dir.isDirectory()) {
@@ -236,7 +247,7 @@ void TypesetBook::loadGothic(const char* primaryPath) {
   if (candidate[0] == '\0') {
     return;
   }
-  if (gothic.load(candidate, ReadFace::kUiLruBytes, false)) {
+  if (gothic.load(candidate, ReadFace::kUiLruBytes, false, 0, emPx)) {
     LOG_INF("TS", "Gothic %s", candidate);
   } else {
     LOG_INF("TS", "Gothic skipped (%s)", gothic.lastError());
@@ -279,7 +290,8 @@ bool TypesetBook::reopenFaceMaps() {
 }
 
 bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void* progressCtx, const char* fontPath,
-                      const uint32_t resumePage, const uint32_t resumeAtom, const int faceIndex) {
+                      const uint32_t resumePage, const uint32_t resumeAtom, const int faceIndex, const uint8_t emPx,
+                      const uint8_t marginPx) {
   close();
   if (!path || path[0] == '\0') {
     error = "no path";
@@ -296,7 +308,7 @@ bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void
   ScratchHeap::release();
 
   const unsigned long tFont = millis();
-  if (!loadFont(fontPath, faceIndex)) {
+  if (!loadFont(fontPath, faceIndex, emPx)) {
     LOG_ERR("TS", "Font load failed: %s", error);
     return false;
   }
@@ -305,7 +317,7 @@ bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void
   layoutOpt.width = static_cast<int16_t>(BoardConfig::ACTIVE.displayHeight);
   layoutOpt.height = static_cast<int16_t>(BoardConfig::ACTIVE.displayWidth);
   layoutOpt.em = font.emPx();
-  layoutOpt.margin = 0;
+  layoutOpt.margin = static_cast<int16_t>(marginPx);
   layoutOpt.hasRuby = true;
   layoutOpt.compactColumns = false;
   layoutOpt.mode = ts::WritingMode::VerticalRl;

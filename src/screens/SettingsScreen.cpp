@@ -28,11 +28,47 @@ constexpr int kSleep = 0;
 constexpr int kRefresh = 1;
 constexpr int kNight = 2;
 constexpr int kFont = 3;
-int itemCount() { return hasTilt() ? 9 : 7; }
-int tiltIndex() { return 4; }
-int gyroIndex() { return 5; }
-int cacheIndex() { return hasTilt() ? 6 : 4; }
-int firmwareIndex() { return hasTilt() ? 7 : 5; }
+constexpr int kFontSize = 4;
+constexpr int kMargin = 5;
+int itemCount() { return hasTilt() ? 11 : 9; }
+int tiltIndex() { return 6; }
+int gyroIndex() { return 7; }
+int cacheIndex() { return hasTilt() ? 8 : 6; }
+int firmwareIndex() { return hasTilt() ? 9 : 7; }
+
+void bumpFontEm() {
+  switch (settings.fontEmPx) {
+    case 34:
+      settings.fontEmPx = 37;
+      break;
+    case 37:
+      settings.fontEmPx = 40;
+      break;
+    case 40:
+      settings.fontEmPx = 44;
+      break;
+    case 44:
+      settings.fontEmPx = 48;
+      break;
+    default:
+      settings.fontEmPx = 34;
+      break;
+  }
+}
+
+void bumpMargin() {
+  switch (settings.topMarginPx) {
+    case 0:
+      settings.topMarginPx = 16;
+      break;
+    case 16:
+      settings.topMarginPx = 32;
+      break;
+    default:
+      settings.topMarginPx = 0;
+      break;
+  }
+}
 
 void formatTrueSleep(char* out, size_t outSize) {
   if (settings.trueSleepMinutes == Settings::kSleepNone) {
@@ -150,6 +186,12 @@ void SettingsScreen::loop() {
       }
       push(std::move(screen));
       return;
+    } else if (index == kFontSize) {
+      bumpFontEm();
+      LOG_INF("SET", "Font size %upx", settings.fontEmPx);
+    } else if (index == kMargin) {
+      bumpMargin();
+      LOG_INF("SET", "Margin %upx", settings.topMarginPx);
     } else if (hasTilt() && index == tiltIndex()) {
       settings.tiltPageTurn = settings.tiltPageTurn ? 0 : 1;
       LOG_INF("SET", "Tilt page turn %s", settings.tiltPageTurn ? "on" : "off");
@@ -197,30 +239,40 @@ void SettingsScreen::render() {
 
   char deep[48];
   char night[48];
+  char fontSize[48];
+  char margin[48];
   char tilt[48];
   char gyro[48];
   formatTrueSleep(deep, sizeof(deep));
   snprintf(night, sizeof(night), uiText::nightMode, settings.nightMode ? uiText::on : uiText::off);
+  snprintf(fontSize, sizeof(fontSize), uiText::fontSizePx, settings.fontEmPx);
+  if (settings.topMarginPx == 0) {
+    snprintf(margin, sizeof(margin), "%s", uiText::topMarginNone);
+  } else {
+    snprintf(margin, sizeof(margin), uiText::topMarginPx, settings.topMarginPx);
+  }
   snprintf(tilt, sizeof(tilt), uiText::tiltPageTurn, settings.tiltPageTurn ? uiText::on : uiText::off);
   formatGyroAutoOff(gyro, sizeof(gyro));
 
   const char* cacheLabel =
       cacheArmed ? uiText::clearCacheConfirm : (cacheCleared ? uiText::cacheCleared : uiText::clearCache);
-  const char* labels[9];
+  const char* labels[11];
   labels[0] = deep;
   labels[1] = refreshLabel();
   labels[2] = night;
   labels[3] = uiText::readingFont;
+  labels[4] = fontSize;
+  labels[5] = margin;
   if (hasTilt()) {
-    labels[4] = tilt;
-    labels[5] = gyro;
+    labels[6] = tilt;
+    labels[7] = gyro;
+    labels[8] = cacheLabel;
+    labels[9] = uiText::updateFirmware;
+    labels[10] = uiText::back;
+  } else {
     labels[6] = cacheLabel;
     labels[7] = uiText::updateFirmware;
     labels[8] = uiText::back;
-  } else {
-    labels[4] = cacheLabel;
-    labels[5] = uiText::updateFirmware;
-    labels[6] = uiText::back;
   }
 
   const int rowH = gfx.lineHeight(FONT_UI) + 10;

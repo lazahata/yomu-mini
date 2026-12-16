@@ -135,7 +135,7 @@ void ReaderScreen::onEnter() {
       fontPath[0] = '\0';
     }
     ok = book->open(bookPath, &ReaderScreen::onOpenProgress, this, fontPath[0] ? fontPath : nullptr, page, resumeAtom,
-                    ReadingFont::activeFaceIndex());
+                    ReadingFont::activeFaceIndex(), settings.fontEmPx, settings.topMarginPx);
     if (!ok) {
       openError = book->lastError();
     }

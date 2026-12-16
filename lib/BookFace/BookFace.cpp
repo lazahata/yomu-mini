@@ -5,7 +5,8 @@
 
 #include <cstdio>
 
-bool BookFace::load(const char* path, const uint32_t lruMaxBytes, const bool wantRuby, const int faceIndex) {
+bool BookFace::load(const char* path, const uint32_t lruMaxBytes, const bool wantRuby, const int faceIndex,
+                    const uint8_t emPx) {
   close();
   if (!path || path[0] == '\0') {
     error = "font missing";
@@ -18,7 +19,7 @@ bool BookFace::load(const char* path, const uint32_t lruMaxBytes, const bool wan
     error = "out of memory";
     return false;
   }
-  if (!raster->load(path, lruMaxBytes, wantRuby, faceIdx)) {
+  if (!raster->load(path, lruMaxBytes, wantRuby, faceIdx, emPx)) {
     error = raster->lastError();
     raster.reset();
     return false;

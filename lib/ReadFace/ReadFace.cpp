@@ -257,13 +257,14 @@ unsigned long ReadFace::streamRead(void* ctx, const unsigned long offset, unsign
   return done;
 }
 
-bool ReadFace::load(const char* path, const uint32_t lruMaxBytes, const bool wantRubyMap, const int faceIndex) {
+bool ReadFace::load(const char* path, const uint32_t lruMaxBytes, const bool wantRubyMap, const int faceIndex,
+                    const uint8_t emPx) {
   close();
   lruLimit = lruMaxBytes ? lruMaxBytes : kLruBytes;
   wantRuby = wantRubyMap;
   faceIndex_ = faceIndex > 0 ? faceIndex : 0;
-  emPx_ = kEmPx;
-  rubyEmPx_ = kRubyEmPx;
+  emPx_ = (emPx >= 20 && emPx <= 64) ? emPx : kEmPx;
+  rubyEmPx_ = static_cast<uint8_t>((emPx_ + 1) / 2);
   if (!path || path[0] == '\0') {
     error = "no font path";
     return false;

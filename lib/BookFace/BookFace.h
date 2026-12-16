@@ -21,7 +21,8 @@ class BookFace {
   BookFace(const BookFace&) = delete;
   BookFace& operator=(const BookFace&) = delete;
 
-  bool load(const char* path, uint32_t lruMaxBytes = ReadFace::kLruBytes, bool wantRuby = true, int faceIndex = 0);
+  bool load(const char* path, uint32_t lruMaxBytes = ReadFace::kLruBytes, bool wantRuby = true, int faceIndex = 0,
+            uint8_t emPx = ReadFace::kEmPx);
   void close();
   bool loaded() const { return static_cast<bool>(raster); }
   const char* lastError() const { return error; }

@@ -43,6 +43,10 @@ void Settings::load() {
   if (loaded.version < 10) {
     loaded.fontFaceIndex = 0;
   }
+  if (loaded.version < 11) {
+    loaded.fontEmPx = 40;
+    loaded.topMarginPx = 0;
+  }
   loaded.version = VERSION;
   *this = loaded;
   lastBookPath[sizeof(lastBookPath) - 1] = '\0';
@@ -58,10 +62,16 @@ void Settings::load() {
   if (clockUtcOffsetQ > 104) {
     clockUtcOffsetQ = 48;
   }
+  if (fontEmPx != 34 && fontEmPx != 37 && fontEmPx != 40 && fontEmPx != 44 && fontEmPx != 48) {
+    fontEmPx = 40;
+  }
+  if (topMarginPx != 0 && topMarginPx != 16 && topMarginPx != 32) {
+    topMarginPx = 0;
+  }
   LOG_INF("SET",
-          "Loaded gyroOff=%u sec sleep=%u refresh=%u night=%u tilt=%u clock=%u tzq=%u font='%s'#%u last='%s'",
+          "Loaded gyroOff=%u sec sleep=%u refresh=%u night=%u tilt=%u clock=%u tzq=%u font='%s'#%u em=%u margin=%u last='%s'",
           gyroAutoOffSeconds, trueSleepMinutes, refreshEveryNPages, nightMode, tiltPageTurn, clockHasBeenSynced,
-          clockUtcOffsetQ, fontFile, fontFaceIndex, lastBookPath);
+          clockUtcOffsetQ, fontFile, fontFaceIndex, fontEmPx, topMarginPx, lastBookPath);
 }
 
 void Settings::save() const {

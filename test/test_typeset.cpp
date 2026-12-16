@@ -293,6 +293,23 @@ void testPictureDither() {
   }
 }
 
+void testMarginLayout() {
+  ts::LayoutOptions opt{};
+  opt.width = 480;
+  opt.height = 800;
+  opt.em = 40;
+  opt.margin = 32;
+  opt.mode = ts::WritingMode::VerticalRl;
+
+  ts::PageLayouter lay;
+  lay.begin(opt);
+  lay.feed(makeCh(0x3042), 0);
+  check(lay.finish() && lay.pageGlyphCount() == 1, "margin layout commits glyph");
+  if (lay.pageGlyphCount() == 1) {
+    check(lay.page()[0].y >= 32, "margin lowers vertical column top");
+  }
+}
+
 // Build a minimal valid uncompressed PalmDOC MOBI file and verify MobiBook::open & ingest.
 void putBe16(std::vector<uint8_t>& v, const size_t off, const uint16_t x) {
   v[off] = static_cast<uint8_t>(x >> 8);
@@ -477,6 +494,7 @@ int main() {
   testFaceCssAndHtmlIr();
   testTextIr();
   testPictureDither();
+  testMarginLayout();
   testMinimalMobi();
   testTtcUtil();
   if (g_fails != 0) {

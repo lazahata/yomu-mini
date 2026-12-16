@@ -24,7 +24,8 @@ class TypesetBook {
   // ingests and lays out only the opening chapter; a resume lays out the chapter
   // that contains `resumeAtom` and leaves the rest for extendAhead().
   bool open(const char* path, ts::EpubBook::ProgressFn progress = nullptr, void* progressCtx = nullptr,
-            const char* fontPath = nullptr, uint32_t resumePage = 0, uint32_t resumeAtom = 0, int faceIndex = 0);
+            const char* fontPath = nullptr, uint32_t resumePage = 0, uint32_t resumeAtom = 0, int faceIndex = 0,
+            uint8_t emPx = ReadFace::kEmPx, uint8_t marginPx = 0);
   void close();
   bool isOpen() const { return opened; }
 
@@ -128,8 +129,8 @@ class TypesetBook {
   uint8_t* pictureBits = nullptr;  // borrowed ScratchHeap page, valid only while painting
   uint16_t scratchPic = 0;         // id currently in pictureBits, including an inline crop
 
-  bool loadFont(const char* fontPath, int faceIndex);
-  void loadGothic(const char* primaryPath);
+  bool loadFont(const char* fontPath, int faceIndex, uint8_t emPx);
+  void loadGothic(const char* primaryPath, uint8_t emPx);
   void releaseFaceMaps();
   void releaseFaceFile();
   bool reopenFaceFile();
