@@ -123,25 +123,9 @@ unsigned long ReadFace::streamRead(void* ctx, const unsigned long offset, unsign
   if (count == 0 || !buffer) {
     return 0;
   }
-  const uint64_t totalVirtual = static_cast<uint64_t>(self->fileSize) + self->ttcHeaderLen;
   unsigned long done = 0;
   while (done < count) {
-    const uint64_t vpos64 = static_cast<uint64_t>(offset) + done;
-    if (vpos64 >= totalVirtual) {
-      break;
-    }
-    if (vpos64 < self->ttcHeaderLen) {
-      const uint32_t vpos = static_cast<uint32_t>(vpos64);
-      unsigned long n = count - done;
-      const unsigned long avail = self->ttcHeaderLen - vpos;
-      if (n > avail) {
-        n = avail;
-      }
-      memcpy(buffer + done, self->ttcHeader + vpos, n);
-      done += n;
-      continue;
-    }
-    const uint64_t pos64 = vpos64 - self->ttcHeaderLen;
+    const uint64_t pos64 = static_cast<uint64_t>(offset) + done;
     if (pos64 >= self->fileSize) {
       break;
     }
@@ -235,15 +219,9 @@ bool ReadFace::load(const char* path, const uint32_t lruMaxBytes, const bool wan
     return false;
   }
   if (faceIndex_ > 0) {
-    // At most 1036 bytes in PSRAM so FreeInkFont (hardcoded to face 0) opens TTC face N.
-    ttcHeader = static_cast<uint8_t*>(fiFontMalloc(ttc::kMaxVirtualHeader));
-    if (!ttcHeader) {
-      LOG_ERR("FONT", "OOM ttc header (%u B)", static_cast<unsigned>(ttc::kMaxVirtualHeader));
-      error = "out of memory";
-      close();
-      return false;
-    }
-    if (!ttc::buildVirtualHeader(file, fileSize, faceIndex_, ttcHeader, ttc::kMaxVirtualHeader, ttcHeaderLen)) {
+    uint32_t sfnt = 0;
+    uint32_t numFonts = 0;
+    if (!ttc::resolveFace(file, fileSize, faceIndex_, sfnt, numFonts)) {
       LOG_ERR("FONT", "TTC face %d invalid in %s", faceIndex_, filepath);
       error = "face index";
       close();
@@ -282,9 +260,6 @@ void ReadFace::close() {
   opened = false;
   freeFaces();
   freeBytes();
-  fiFontFree(ttcHeader);
-  ttcHeader = nullptr;
-  ttcHeaderLen = 0;
   faceIndex_ = 0;
   releaseFile();
   freeLru();
@@ -432,7 +407,8 @@ bool ReadFace::loadTableCache() {
     uint32_t len = 0;
   };
   const bool keepDir = dirLen > 0 && dirLen <= kCacheBudget && sfnt <= fileSize && dirLen <= fileSize - sfnt;
-  const uint32_t headLen = sfnt == 0 ? 0 : (sfnt < 16 ? sfnt : 16);
+  const uint32_t ttcHdrBytes = (numFonts > 1 && numFonts <= 1024) ? (12u + numFonts * 4u) : 16u;
+  const uint32_t headLen = sfnt == 0 ? 0 : (sfnt < ttcHdrBytes ? sfnt : ttcHdrBytes);
   auto buildSpans = [&](Range* out, int& nOut) {
     Range raw[ttc::kMaxSfntTables + 2];
     int nRaw = 0;
@@ -590,10 +566,8 @@ bool ReadFace::initFaces() {
   options.hinting = freeink::font::FtFont::HintingMode::Auto;
   options.stemDarkening = true;
   auto openFace = [&](freeink::font::FtFont& face, const uint16_t px) {
-    const bool useStream = streamed || ttcHeaderLen > 0;
-    const unsigned long vSize = static_cast<unsigned long>(fileSize) + ttcHeaderLen;
-    const bool ok =
-        useStream ? face.initStream(&ReadFace::streamRead, this, vSize, px) : face.init(fileBytes, fileSize, px);
+    const bool ok = streamed ? face.initStream(&ReadFace::streamRead, this, fileSize, px, 400, false, faceIndex_)
+                             : face.init(fileBytes, fileSize, px, 400, false, faceIndex_);
     if (!ok) {
       return false;
     }
@@ -1506,12 +1480,14 @@ void ReadFace::loadVert() {
     return;
   }
   uint32_t sfnt = 0;
-  if (hdr[0] == 't' && hdr[1] == 't' && hdr[2] == 'c' && hdr[3] == 'f') {
-    if (ttc::be32(hdr + 8) < 1) {
+  if (ttc::isTtcHeader(hdr)) {
+    const uint32_t nFonts = ttc::be32(hdr + 8);
+    constexpr uint32_t kMaxTtcFonts = (0xFFFFFFFFu - 12u) / 4u;
+    if (faceIndex_ < 0 || nFonts == 0 || nFonts > kMaxTtcFonts || static_cast<uint32_t>(faceIndex_) >= nFonts) {
       return;
     }
     uint8_t ent[4]{};
-    if (!readFont(12, ent, sizeof(ent))) {
+    if (!readFont(12u + static_cast<uint32_t>(faceIndex_) * 4u, ent, sizeof(ent))) {
       return;
     }
     sfnt = ttc::be32(ent);
@@ -1542,8 +1518,7 @@ void ReadFace::loadVert() {
   if (!found || len < 10 || len > kMaxGsubBytes) {
     return;
   }
-  const uint32_t rawOff = off >= ttcHeaderLen ? off - ttcHeaderLen : off;
-  const uint8_t* hit = cachedRange(rawOff, len);
+  const uint8_t* hit = cachedRange(off, len);
   uint8_t* owned = nullptr;
   const uint8_t* view = hit;
   if (!view) {

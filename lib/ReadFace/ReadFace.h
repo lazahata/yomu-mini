@@ -128,8 +128,6 @@ class ReadFace {
   uint8_t* fileBytes = nullptr;
   uint32_t fileSize = 0;
   int faceIndex_ = 0;
-  uint8_t* ttcHeader = nullptr;  // virtual SFNT header when faceIndex_ > 0 in a TTC (PSRAM, <= 1036 B)
-  uint16_t ttcHeaderLen = 0;
   CacheSpan spans[kMaxSpans]{};
   uint8_t spanCount = 0;
   bool streamed = false;

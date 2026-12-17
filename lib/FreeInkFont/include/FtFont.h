@@ -43,9 +43,10 @@ class FtFont {
   FtFont(const FtFont&) = delete;
   FtFont& operator=(const FtFont&) = delete;
 
-  bool init(const uint8_t* data, uint32_t len, uint16_t sizePx, int weight = 400, bool italic = false);
+  bool init(const uint8_t* data, uint32_t len, uint16_t sizePx, int weight = 400, bool italic = false,
+            int faceIndex = 0);
   bool initStream(ReadFn read, void* ctx, unsigned long fileSize, uint16_t sizePx, int weight = 400,
-                  bool italic = false);
+                  bool italic = false, int faceIndex = 0);
   void deinit();
 
   InitFailure lastInitFailure() const { return lastInitFailure_; }

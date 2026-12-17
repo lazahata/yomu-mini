@@ -124,7 +124,8 @@ void FtFont::deinit() {
   options_ = RenderOptions{};
 }
 
-bool FtFont::init(const uint8_t* data, const uint32_t len, const uint16_t sizePx, const int weight, const bool italic) {
+bool FtFont::init(const uint8_t* data, const uint32_t len, const uint16_t sizePx, const int weight, const bool italic,
+                  const int faceIndex) {
   deinit();
   FT_Error libraryError = 0;
   if (!ensureLib(&libraryError)) {
@@ -132,12 +133,12 @@ bool FtFont::init(const uint8_t* data, const uint32_t len, const uint16_t sizePx
     lastInitError_ = libraryError;
     return false;
   }
-  if (data == nullptr || len == 0) {
+  if (data == nullptr || len == 0 || faceIndex < 0) {
     lastInitFailure_ = InitFailure::Source;
     return false;
   }
   FT_Face face = nullptr;
-  const FT_Error error = FT_New_Memory_Face(g_lib, data, static_cast<FT_Long>(len), 0, &face);
+  const FT_Error error = FT_New_Memory_Face(g_lib, data, static_cast<FT_Long>(len), faceIndex, &face);
   if (error != 0) {
     lastInitFailure_ = InitFailure::OpenFace;
     lastInitError_ = error;
@@ -148,7 +149,7 @@ bool FtFont::init(const uint8_t* data, const uint32_t len, const uint16_t sizePx
 }
 
 bool FtFont::initStream(const ReadFn read, void* ctx, const unsigned long fileSize, const uint16_t sizePx,
-                        const int weight, const bool italic) {
+                        const int weight, const bool italic, const int faceIndex) {
   deinit();
   FT_Error libraryError = 0;
   if (!ensureLib(&libraryError)) {
@@ -156,7 +157,7 @@ bool FtFont::initStream(const ReadFn read, void* ctx, const unsigned long fileSi
     lastInitError_ = libraryError;
     return false;
   }
-  if (read == nullptr || fileSize == 0) {
+  if (read == nullptr || fileSize == 0 || faceIndex < 0) {
     lastInitFailure_ = InitFailure::Source;
     return false;
   }
@@ -183,7 +184,7 @@ bool FtFont::initStream(const ReadFn read, void* ctx, const unsigned long fileSi
   args.flags = FT_OPEN_STREAM;
   args.stream = stream;
   FT_Face face = nullptr;
-  const FT_Error error = FT_Open_Face(g_lib, &args, 0, &face);
+  const FT_Error error = FT_Open_Face(g_lib, &args, faceIndex, &face);
   if (error != 0) {
     lastInitFailure_ = InitFailure::OpenFace;
     lastInitError_ = error;
@@ -266,6 +267,7 @@ void FtFont::applyGlobalProperties() const {
   if (!ensureLib()) return;
   FT_Bool noStemDarkening = options_.stemDarkening ? 0 : 1;
   FT_Property_Set(g_lib, "autofitter", "no-stem-darkening", &noStemDarkening);
+  FT_Property_Set(g_lib, "cff", "no-stem-darkening", &noStemDarkening);
 }
 
 bool FtFont::ensureSize26_6(const uint32_t pixelSize26_6) {

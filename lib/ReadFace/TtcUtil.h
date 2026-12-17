@@ -7,11 +7,11 @@
 namespace ttc {
 
 constexpr int kMaxSfntTables = 64;
-constexpr uint16_t kMaxVirtualHeader = 12 + kMaxSfntTables * 16;
+constexpr int kMaxInspectFaces = 32;
 
 struct FaceEntry {
   uint8_t index = 0;
-  char name[48]{};
+  char name[64]{};
 };
 
 inline uint16_t be16(const uint8_t* p) { return static_cast<uint16_t>((p[0] << 8) | p[1]); }
@@ -19,13 +19,6 @@ inline uint16_t be16(const uint8_t* p) { return static_cast<uint16_t>((p[0] << 8
 inline uint32_t be32(const uint8_t* p) {
   return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
          (static_cast<uint32_t>(p[2]) << 8) | p[3];
-}
-
-inline void putBe32(uint8_t* p, const uint32_t v) {
-  p[0] = static_cast<uint8_t>(v >> 24);
-  p[1] = static_cast<uint8_t>(v >> 16);
-  p[2] = static_cast<uint8_t>(v >> 8);
-  p[3] = static_cast<uint8_t>(v);
 }
 
 inline bool readExact(HalFile& file, const uint32_t off, uint8_t* dst, const uint32_t n) {
@@ -47,8 +40,9 @@ inline bool isTtcHeader(const uint8_t hdr[12]) {
   return hdr[0] == 't' && hdr[1] == 't' && hdr[2] == 'c' && hdr[3] == 'f';
 }
 
-inline bool isCffSfnt(const uint8_t sh[4]) {
-  return sh[0] == 'O' && sh[1] == 'T' && sh[2] == 'T' && sh[3] == 'O';
+inline bool isSupportedSfnt(const uint8_t sh[4]) {
+  const uint32_t tag = be32(sh);
+  return tag == 0x00010000u || tag == 0x74727565u /* 'true' */ || tag == 0x4F54544Fu /* 'OTTO' */;
 }
 
 // Resolve `faceIndex` to its SFNT offset. Single-face files return sfntOut=0, numFontsOut=1.
@@ -64,7 +58,7 @@ inline bool resolveFace(HalFile& file, const uint32_t fileSize, const int faceIn
     return false;
   }
   if (!isTtcHeader(hdr)) {
-    return faceIndex == 0;
+    return faceIndex == 0 && isSupportedSfnt(hdr);
   }
   const uint32_t n = be32(hdr + 8);
   constexpr uint32_t kMaxTtcFonts = (0xFFFFFFFFu - 12u) / 4u;
@@ -83,50 +77,12 @@ inline bool resolveFace(HalFile& file, const uint32_t fileSize, const int faceIn
   if (sfnt > fileSize || fileSize - sfnt < 12) {
     return false;
   }
+  uint8_t sh[4]{};
+  if (!readExact(file, sfnt, sh, sizeof(sh)) || !isSupportedSfnt(sh)) {
+    return false;
+  }
   sfntOut = sfnt;
   numFontsOut = n;
-  return true;
-}
-
-// Build a standalone SFNT header+table-directory for a non-zero face in a TTC.
-// Every table record's offset is shifted by +outLen so virtual stream [0..outLen)
-// is this header and [outLen..outLen+fileSize) is the original file verbatim.
-inline bool buildVirtualHeader(HalFile& file, const uint32_t fileSize, const int faceIndex, uint8_t* outBuf,
-                               const uint16_t outCap, uint16_t& outLen) {
-  outLen = 0;
-  if (faceIndex <= 0 || !outBuf) {
-    return false;
-  }
-  uint32_t sfnt = 0;
-  uint32_t numFonts = 0;
-  if (!resolveFace(file, fileSize, faceIndex, sfnt, numFonts) || numFonts <= 1) {
-    return false;
-  }
-  uint8_t sh[12]{};
-  if (!readExact(file, sfnt, sh, sizeof(sh)) || isCffSfnt(sh)) {
-    return false;
-  }
-  uint16_t nTables = be16(sh + 4);
-  if (nTables == 0 || nTables > kMaxSfntTables) {
-    return false;
-  }
-  const uint16_t dirLen = static_cast<uint16_t>(12u + static_cast<uint32_t>(nTables) * 16u);
-  if (dirLen > outCap || dirLen > fileSize - sfnt) {
-    return false;
-  }
-  if (!readExact(file, sfnt, outBuf, dirLen)) {
-    return false;
-  }
-  for (uint16_t i = 0; i < nTables; ++i) {
-    uint8_t* rec = outBuf + 12u + static_cast<uint32_t>(i) * 16u;
-    const uint32_t off = be32(rec + 8);
-    const uint32_t len = be32(rec + 12);
-    if (off > fileSize || len > fileSize - off || off > 0xFFFFFFFFu - dirLen) {
-      return false;
-    }
-    putBe32(rec + 8, off + dirLen);
-  }
-  outLen = dirLen;
   return true;
 }
 
@@ -167,8 +123,8 @@ inline bool readNameRecord(HalFile& file, const uint32_t nameOff, const uint32_t
   }
   uint16_t count = be16(hdr + 2);
   const uint16_t strOff = be16(hdr + 4);
-  if (count > 128) {
-    count = 128;
+  if (count > 512) {
+    count = 512;
   }
   // Pick best record: prefer nameID 4 (Full Name), fallback nameID 1 (Family).
   // Prefer UTF-16BE (platform 3 or 0), fallback Mac Roman (platform 1).
@@ -242,7 +198,7 @@ inline bool readNameRecord(HalFile& file, const uint32_t nameOff, const uint32_t
   return pos > 0;
 }
 
-// Inspect a TTC file and return up to `cap` valid TrueType faces (skipping CFF/OTTO).
+// Inspect a TTC file and return up to `cap` valid TrueType or OpenType/CFF faces.
 // Returns 0 if the file is not a TTC or unreadable.
 inline int inspectCollection(const char* path, FaceEntry* out, const int cap) {
   if (!path || !out || cap <= 0) {
@@ -264,8 +220,8 @@ inline int inspectCollection(const char* path, FaceEntry* out, const int cap) {
   if (nFonts == 0) {
     return 0;
   }
-  if (nFonts > 16) {
-    nFonts = 16;
+  if (nFonts > static_cast<uint32_t>(kMaxInspectFaces)) {
+    nFonts = static_cast<uint32_t>(kMaxInspectFaces);
   }
   int found = 0;
   for (uint32_t i = 0; i < nFonts && found < cap; ++i) {
@@ -275,7 +231,7 @@ inline int inspectCollection(const char* path, FaceEntry* out, const int cap) {
       continue;
     }
     uint8_t sh[12]{};
-    if (!readExact(file, sfnt, sh, sizeof(sh)) || isCffSfnt(sh)) {
+    if (!readExact(file, sfnt, sh, sizeof(sh)) || !isSupportedSfnt(sh)) {
       continue;
     }
     uint16_t nTables = be16(sh + 4);

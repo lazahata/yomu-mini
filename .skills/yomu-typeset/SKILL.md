@@ -35,9 +35,9 @@ When bumping an IR, plan, or index layout assumption, bump its magic so stale ca
 
 ## Fonts and `.ttc` Collections
 
-- `lib/FreeInkFont` does not compile FreeType's `cff`, `psaux`, or `pshinter` modules and hardcodes `face_index = 0`.
-- `.ttc` face indices `> 0` work via `lib/ReadFace/TtcUtil.h`: `ReadFace` builds a <= 1036-byte virtual SFNT header in PSRAM with table offsets shifted by `+headerLen` and feeds `FreeInkFont::initStream` over `[0..headerLen) + [headerLen..headerLen+fileSize)`.
-- `ttc::inspectCollection` enumerates faces in a `.ttc` and skips `'OTTO'` (CFF) faces.
+- `lib/FreeInkFont` compiles FreeType's `truetype`, `cff`, `psaux`, `sfnt`, `smooth`, and `autofit` modules and passes `faceIndex` natively to `FT_New_Memory_Face` / `FT_Open_Face`.
+- `ttc::inspectCollection` and `ttc::resolveFace` in `lib/ReadFace/TtcUtil.h` enumerate and validate both TrueType (`0x00010000`/`'true'`) and OpenType/CFF (`'OTTO'`) faces inside `.ttc` collections.
+- `ReadFace::loadTableCache` caches the TTC header, face directory, and non-outline tables (skipping `glyf`, `CFF `, and `CFF2`) in PSRAM; `ReadFace::loadVert` resolves `faceIndex_` directly against the TTC offset table.
 - `ReadFace::metricsId` keeps the path-only hash for `faceIndex == 0` and mixes `h ^= (uint32_t)faceIndex * 0x9E3779B9u` for `faceIndex > 0`.
 
 ## Host Verification

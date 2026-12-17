@@ -5,6 +5,7 @@
 #include <HalTime.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <TtcUtil.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <mdns.h>
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
+#include <vector>
 
 #include "app/BookCache.h"
 #include "app/ReadingFont.h"
@@ -615,35 +617,83 @@ void FileTransferServer::handleDelete() const {
 
 void FileTransferServer::handleFonts() const {
   ReadingFont::migrate();
-  HalFile dir = Storage.open(ReadingFont::kDir);
+  struct FontFile {
+    std::string name;
+    uint64_t size;
+  };
+  std::vector<FontFile> files;
+  files.reserve(32);
+  {
+    HalFile dir = Storage.open(ReadingFont::kDir);
+    if (dir && dir.isDirectory()) {
+      char name[HalFile::kMaxNameBytes];
+      for (HalFile file = dir.openNextFile(); file; file = dir.openNextFile()) {
+        if (files.size() >= 32) {
+          break;
+        }
+        if (file.isDirectory() || file.getName(name, sizeof(name)) == 0 || !ReadingFont::isFontFilename(name)) {
+          continue;
+        }
+        files.push_back({std::string(name), file.fileSize64()});
+      }
+    }
+  }
+
   std::string json;
-  json.reserve(768);
+  json.reserve(1024);
   json.push_back('[');
   bool first = true;
-  if (dir && dir.isDirectory()) {
-    char name[HalFile::kMaxNameBytes];
+  size_t listed = 0;
+  constexpr size_t kMaxEntries = 64;
+  auto faces = makeUniqueNoThrow<ttc::FaceEntry[]>(ttc::kMaxInspectFaces);
+
+  auto appendEntry = [&](const char* fileName, const uint8_t faceIdx, const char* label, const uint64_t size) {
+    if (!first) {
+      json.push_back(',');
+    }
+    first = false;
+    ++listed;
     char sizeBuf[24];
-    size_t listed = 0;
-    for (HalFile file = dir.openNextFile(); file; file = dir.openNextFile()) {
-      if (listed >= 32) {
-        break;
+    char faceBuf[8];
+    snprintf(sizeBuf, sizeof(sizeBuf), "%llu", static_cast<unsigned long long>(size));
+    snprintf(faceBuf, sizeof(faceBuf), "%u", static_cast<unsigned>(faceIdx));
+    const bool active =
+        settings.fontFile[0] && strcmp(fileName, settings.fontFile) == 0 && settings.fontFaceIndex == faceIdx;
+    json += "{\"name\":\"";
+    xfer::appendJsonEscaped(json, fileName);
+    json += "\",\"face\":";
+    json += faceBuf;
+    json += ",\"label\":\"";
+    xfer::appendJsonEscaped(json, label);
+    json += "\",\"size\":";
+    json += sizeBuf;
+    json += ",\"active\":";
+    json += active ? "true" : "false";
+    json += "}";
+  };
+
+  for (const auto& f : files) {
+    if (listed >= kMaxEntries) {
+      break;
+    }
+    char path[192];
+    ReadingFont::makePath(path, sizeof(path), f.name.c_str());
+    const int nFaces = faces ? ttc::inspectCollection(path, faces.get(), ttc::kMaxInspectFaces) : 0;
+    if (nFaces > 1) {
+      for (int i = 0; i < nFaces && listed < kMaxEntries; ++i) {
+        char lbl[96];
+        if (faces[i].name[0]) {
+          snprintf(lbl, sizeof(lbl), "%s #%u", faces[i].name, faces[i].index);
+        } else {
+          snprintf(lbl, sizeof(lbl), "%s #%u", f.name.c_str(), faces[i].index);
+        }
+        appendEntry(f.name.c_str(), faces[i].index, lbl, f.size);
       }
-      if (file.isDirectory() || file.getName(name, sizeof(name)) == 0 || !ReadingFont::isFontFilename(name)) {
-        continue;
-      }
-      if (!first) {
-        json.push_back(',');
-      }
-      first = false;
-      ++listed;
-      snprintf(sizeBuf, sizeof(sizeBuf), "%llu", static_cast<unsigned long long>(file.fileSize64()));
-      json += "{\"name\":\"";
-      xfer::appendJsonEscaped(json, name);
-      json += "\",\"size\":";
-      json += sizeBuf;
-      json += ",\"active\":";
-      json += (settings.fontFile[0] && strcmp(name, settings.fontFile) == 0) ? "true" : "false";
-      json += "}";
+    } else if (nFaces == 1) {
+      const char* lbl = faces[0].name[0] ? faces[0].name : f.name.c_str();
+      appendEntry(f.name.c_str(), faces[0].index, lbl, f.size);
+    } else {
+      appendEntry(f.name.c_str(), 0, f.name.c_str(), f.size);
     }
   }
   json.push_back(']');
@@ -664,7 +714,15 @@ void FileTransferServer::handleFontSelect() {
     server->send(400, "text/plain", "Bad name");
     return;
   }
-  if (!ReadingFont::setActive(rawName.c_str())) {
+  int faceIdx = 0;
+  if (server->hasArg("face")) {
+    const std::string rawFace = server->arg("face");
+    if (!parseIntRange(rawFace.c_str(), 0, 255, faceIdx)) {
+      server->send(400, "text/plain", "Bad face");
+      return;
+    }
+  }
+  if (!ReadingFont::setActive(rawName.c_str(), static_cast<uint8_t>(faceIdx))) {
     server->send(404, "text/plain", "Font not found");
     return;
   }

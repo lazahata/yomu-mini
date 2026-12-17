@@ -32,7 +32,7 @@ Firmware update from SD (same idea as CrossPoint):
 - Settings → **Update firmware** → pick a `.bin` → confirm.
 - Recovery picker: hold **Down + Power** at wake (side-right + power). Side-left is GPIO0, a boot strap. Back returns to home.
 
-Reading needs a TrueType file. Put a `.ttf`, `.otf`, or `.ttc` in `/.yomu/fonts/` and select it. There is no built-in reading face. The FreeType build in `lib/FreeInkFont` has no CFF driver, so a CFF OpenType such as Hiragino Mincho will not open. Use a TrueType or TrueType-collection face. Individual TrueType faces inside a `.ttc` can be chosen in Settings → Fonts. If a separate font file containing `gothic` or `sans` in its name is present in `/.yomu/fonts/`, it is automatically used for CSS sans/gothic runs. Horizontal Latin uses proportional advances from the face. Vertical punctuation uses the face's vertical metrics when it has them.
+Reading needs an OpenType or TrueType font file. Put a `.ttf`, `.otf`, or `.ttc` in `/.yomu/fonts/` and select it. There is no built-in reading face. Both TrueType (`\0\1\0\0`/`true`) and OpenType/CFF (`OTTO`, such as Hiragino Mincho) faces are supported, including individual faces inside a `.ttc` collection (selectable in Settings → Fonts or via the Wi-Fi file transfer web UI). If a separate font file containing `gothic` or `sans` in its name is present in `/.yomu/fonts/`, it is automatically used for CSS sans/gothic runs. Horizontal Latin uses proportional advances from the face. Vertical punctuation uses the face's vertical metrics when it has them.
 
 The stock Xteink updater is gone once this firmware is installed.
 

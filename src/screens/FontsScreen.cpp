@@ -3,6 +3,7 @@
 #include <Gfx.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <TtcUtil.h>
 #include <Utf8.h>
 
@@ -42,14 +43,14 @@ void FontsScreen::load() {
   }
   dir = HalFile();
   std::sort(files.begin(), files.end());
+  auto faces = makeUniqueNoThrow<ttc::FaceEntry[]>(ttc::kMaxInspectFaces);
   for (const auto& file : files) {
     if (entries.size() >= kMaxEntries) {
       break;
     }
     char path[192];
     ReadingFont::makePath(path, sizeof(path), file.c_str());
-    ttc::FaceEntry faces[16]{};
-    const int nFaces = ttc::inspectCollection(path, faces, 16);
+    const int nFaces = faces ? ttc::inspectCollection(path, faces.get(), ttc::kMaxInspectFaces) : 0;
     if (nFaces > 1) {
       for (int f = 0; f < nFaces && entries.size() < kMaxEntries; ++f) {
         Entry e;

@@ -390,10 +390,11 @@ void testMinimalMobi() {
 }
 
 void testTtcUtil() {
-  // Build a synthetic 3-face TTC:
+  // Build a synthetic 4-face TTC:
   //   face 0: TrueType ('\0\1\0\0') named "Mincho"
-  //   face 1: CFF ('OTTO') — must be skipped by inspectCollection and rejected by buildVirtualHeader
-  //   face 2: TrueType ('\0\1\0\0') named "Gothic" with a 1-table directory pointing at its `name` table
+  //   face 1: OpenType/CFF ('OTTO') named "Hiragino" — supported
+  //   face 2: unknown sfnt tag ('XXXX') — must be skipped and rejected
+  //   face 3: TrueType ('\0\1\0\0') named "Gothic"
   auto makeNameTable = [](const char* ascii) {
     const uint16_t strLen = static_cast<uint16_t>(std::strlen(ascii));
     // 6-byte header + 12-byte record + ascii string
@@ -412,27 +413,32 @@ void testTtcUtil() {
   };
 
   const auto name0 = makeNameTable("Mincho");
-  const auto name2 = makeNameTable("Gothic");
+  const auto name1 = makeNameTable("Hiragino");
+  const auto name3 = makeNameTable("Gothic");
 
   // Layout:
-  //   0..23: TTC header (12) + 3 offsets (12)
-  //   24..51: face 0 SFNT (12 + 16 = 28)
-  //   52..79: face 1 CFF SFNT (12 + 16 = 28)
-  //   80..107: face 2 SFNT (12 + 16 = 28)
-  //   108..: name0, then name2
-  const uint32_t sfnt0 = 24;
-  const uint32_t sfnt1 = 52;
-  const uint32_t sfnt2 = 80;
-  const uint32_t name0Off = 108;
-  const uint32_t name2Off = name0Off + static_cast<uint32_t>(name0.size());
-  std::vector<uint8_t> ttc(name2Off + name2.size(), 0);
+  //   0..27: TTC header (12) + 4 offsets (16)
+  //   28..55: face 0 SFNT (12 + 16 = 28)
+  //   56..83: face 1 CFF SFNT (12 + 16 = 28)
+  //   84..111: face 2 unknown SFNT (12 + 16 = 28)
+  //   112..139: face 3 SFNT (12 + 16 = 28)
+  //   140..: name0, name1, name3
+  const uint32_t sfnt0 = 28;
+  const uint32_t sfnt1 = 56;
+  const uint32_t sfnt2 = 84;
+  const uint32_t sfnt3 = 112;
+  const uint32_t name0Off = 140;
+  const uint32_t name1Off = name0Off + static_cast<uint32_t>(name0.size());
+  const uint32_t name3Off = name1Off + static_cast<uint32_t>(name1.size());
+  std::vector<uint8_t> ttc(name3Off + name3.size(), 0);
 
   std::memcpy(ttc.data(), "ttcf", 4);
   putBe32(ttc, 4, 0x00010000u);
-  putBe32(ttc, 8, 3);
+  putBe32(ttc, 8, 4);
   putBe32(ttc, 12, sfnt0);
   putBe32(ttc, 16, sfnt1);
   putBe32(ttc, 20, sfnt2);
+  putBe32(ttc, 24, sfnt3);
 
   // Face 0 (TrueType)
   putBe32(ttc, sfnt0 + 0, 0x00010000u);
@@ -444,16 +450,24 @@ void testTtcUtil() {
   // Face 1 (CFF/OTTO)
   std::memcpy(ttc.data() + sfnt1, "OTTO", 4);
   putBe16(ttc, sfnt1 + 4, 1);
+  std::memcpy(ttc.data() + sfnt1 + 12, "name", 4);
+  putBe32(ttc, sfnt1 + 20, name1Off);
+  putBe32(ttc, sfnt1 + 24, static_cast<uint32_t>(name1.size()));
 
-  // Face 2 (TrueType)
-  putBe32(ttc, sfnt2 + 0, 0x00010000u);
+  // Face 2 (unsupported tag)
+  std::memcpy(ttc.data() + sfnt2, "XXXX", 4);
   putBe16(ttc, sfnt2 + 4, 1);
-  std::memcpy(ttc.data() + sfnt2 + 12, "name", 4);
-  putBe32(ttc, sfnt2 + 20, name2Off);
-  putBe32(ttc, sfnt2 + 24, static_cast<uint32_t>(name2.size()));
+
+  // Face 3 (TrueType)
+  putBe32(ttc, sfnt3 + 0, 0x00010000u);
+  putBe16(ttc, sfnt3 + 4, 1);
+  std::memcpy(ttc.data() + sfnt3 + 12, "name", 4);
+  putBe32(ttc, sfnt3 + 20, name3Off);
+  putBe32(ttc, sfnt3 + 24, static_cast<uint32_t>(name3.size()));
 
   std::memcpy(ttc.data() + name0Off, name0.data(), name0.size());
-  std::memcpy(ttc.data() + name2Off, name2.data(), name2.size());
+  std::memcpy(ttc.data() + name1Off, name1.data(), name1.size());
+  std::memcpy(ttc.data() + name3Off, name3.data(), name3.size());
 
   const char* path = "/.yomu/test_col.ttc";
   {
@@ -465,22 +479,27 @@ void testTtcUtil() {
 
   ttc::FaceEntry faces[8]{};
   const int n = ttc::inspectCollection(path, faces, 8);
-  check(n == 2, "inspectCollection skips CFF face and finds 2 TrueType faces");
-  if (n == 2) {
+  check(n == 3, "inspectCollection finds TrueType and CFF faces and skips unknown tag");
+  if (n == 3) {
     check(faces[0].index == 0 && std::strcmp(faces[0].name, "Mincho") == 0, "TTC face 0 = Mincho");
-    check(faces[1].index == 2 && std::strcmp(faces[1].name, "Gothic") == 0, "TTC face 2 = Gothic");
+    check(faces[1].index == 1 && std::strcmp(faces[1].name, "Hiragino") == 0, "TTC face 1 = Hiragino (CFF)");
+    check(faces[2].index == 3 && std::strcmp(faces[2].name, "Gothic") == 0, "TTC face 3 = Gothic");
   }
 
   HalFile f;
   check(Storage.openFileForRead("T", path, f), "reopen synthetic ttc");
-  uint8_t vhdr[ttc::kMaxVirtualHeader]{};
-  uint16_t vlen = 0;
-  check(!ttc::buildVirtualHeader(f, static_cast<uint32_t>(ttc.size()), 1, vhdr, sizeof(vhdr), vlen),
-        "buildVirtualHeader rejects CFF face 1");
-  check(ttc::buildVirtualHeader(f, static_cast<uint32_t>(ttc.size()), 2, vhdr, sizeof(vhdr), vlen),
-        "buildVirtualHeader succeeds for TrueType face 2");
-  check(vlen == 28, "virtual header length is 12 + 1*16 = 28");
-  check(ttc::be32(vhdr + 20) == name2Off + vlen, "virtual table offset shifted by +vlen");
+  uint32_t outSfnt = 0;
+  uint32_t outNum = 0;
+  check(ttc::resolveFace(f, static_cast<uint32_t>(ttc.size()), 0, outSfnt, outNum) && outSfnt == sfnt0 && outNum == 4,
+        "resolveFace resolves TrueType face 0");
+  check(ttc::resolveFace(f, static_cast<uint32_t>(ttc.size()), 1, outSfnt, outNum) && outSfnt == sfnt1 && outNum == 4,
+        "resolveFace resolves CFF/OTTO face 1");
+  check(!ttc::resolveFace(f, static_cast<uint32_t>(ttc.size()), 2, outSfnt, outNum),
+        "resolveFace rejects unknown sfnt face 2");
+  check(ttc::resolveFace(f, static_cast<uint32_t>(ttc.size()), 3, outSfnt, outNum) && outSfnt == sfnt3 && outNum == 4,
+        "resolveFace resolves TrueType face 3");
+  check(!ttc::resolveFace(f, static_cast<uint32_t>(ttc.size()), 4, outSfnt, outNum),
+        "resolveFace rejects out-of-range face 4");
   f.close();
   Storage.remove(path);
 
@@ -499,9 +518,10 @@ void testTtcUtil() {
     bf.write(badTtc, sizeof(badTtc));
     bf.close();
     check(Storage.openFileForRead("T", badPath, bf), "read bad ttc");
-    uint16_t outLen = 0;
-    check(!ttc::buildVirtualHeader(bf, sizeof(badTtc), 0x40000000u, vhdr, sizeof(vhdr), outLen),
-          "buildVirtualHeader rejects huge numFonts/faceIndex");
+    uint32_t badSfnt = 0;
+    uint32_t badNum = 0;
+    check(!ttc::resolveFace(bf, sizeof(badTtc), 0x40000000u, badSfnt, badNum),
+          "resolveFace rejects huge numFonts/faceIndex");
     bf.close();
     Storage.remove(badPath);
   }

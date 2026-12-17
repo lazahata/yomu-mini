@@ -164,6 +164,7 @@ button.danger:hover { color: var(--bad); border-color: var(--bad); }
   padding: 12px 16px;
   border-bottom: 1px solid var(--line);
 }
+.row.font { grid-template-columns: 1fr auto; }
 .row:last-child { border-bottom: 0; }
 .row:hover { background: rgba(255,255,255,.03); }
 .icon { width: 28px; height: 28px; color: var(--mute); display: flex; align-items: center; justify-content: center; }
@@ -171,9 +172,10 @@ button.danger:hover { color: var(--bad); border-color: var(--bad); }
 .row.dir .icon { color: var(--accent); }
 .meta { min-width: 0; }
 .name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row.font .name { white-space: normal; overflow-wrap: anywhere; }
 .row.dir .name { cursor: pointer; }
 .row.dir .name:hover { color: var(--accent); }
-.sub { font-family: var(--mono); font-size: 11px; color: var(--dim); margin-top: 2px; }
+.sub { font-family: var(--mono); font-size: 11px; color: var(--dim); margin-top: 2px; overflow-wrap: anywhere; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .actions .btn, .actions button { padding: 6px 10px; font-size: 10px; }
 .empty { padding: 36px 16px; text-align: center; color: var(--dim); font-size: 13px; }
@@ -206,7 +208,9 @@ footer {
 }
 @media (max-width: 560px) {
   .row { grid-template-columns: 28px 1fr; }
+  .row.font { grid-template-columns: 1fr; }
   .actions { grid-column: 2; }
+  .row.font .actions { grid-column: 1; }
 }
 </style>
 </head>
@@ -218,7 +222,7 @@ footer {
   <div id="dropZone">
     <div class="drop-kicker">upload</div>
     <div class="drop-title">Drop a file</div>
-    <div class="drop-sub">.epub · .mobi · .azw3 · .txt · .ttf fonts · firmware .bin</div>
+    <div class="drop-sub">.epub · .mobi · .azw3 · .txt · .ttf/.otf/.ttc fonts · firmware .bin</div>
   </div>
   <input type="file" id="fileInput" accept=".epub,.mobi,.azw3,.azw,.txt,.ttf,.otf,.ttc,.bin">
   <div id="uploadProgress"><span id="uploadBar"></span></div>
@@ -437,15 +441,16 @@ function loadFonts() {
       if (!items.length) {
         const empty = document.createElement("div");
         empty.className = "empty";
-        empty.textContent = "No fonts yet — drop a .ttf file";
+        empty.textContent = "No fonts yet — drop a .ttf, .otf, or .ttc file";
         list.appendChild(empty);
         return;
       }
-      items.sort((a, b) => a.name.localeCompare(b.name));
+      items.sort((a, b) => a.name.localeCompare(b.name) || (a.face || 0) - (b.face || 0));
       items.forEach(item => {
-        const label = item.name;
+        const label = item.label || item.name;
+        const face = item.face || 0;
         const row = document.createElement("div");
-        row.className = "row";
+        row.className = "row font";
         const meta = document.createElement("div");
         meta.className = "meta";
         const name = document.createElement("div");
@@ -453,7 +458,7 @@ function loadFonts() {
         name.textContent = label + (item.active ? "  ·  in use" : "");
         const sub = document.createElement("div");
         sub.className = "sub";
-        sub.textContent = formatSize(item.size);
+        sub.textContent = (label !== item.name ? item.name + "  ·  " : "") + formatSize(item.size);
         meta.appendChild(name);
         meta.appendChild(sub);
         const actions = document.createElement("div");
@@ -463,18 +468,18 @@ function loadFonts() {
             fetch("/api/fonts/select", {
               method: "POST",
               headers: { "Content-Type": "application/x-www-form-urlencoded" },
-              body: "name=" + encodeURIComponent(item.name)
+              body: "name=" + encodeURIComponent(item.name) + "&face=" + encodeURIComponent(face)
             }).then(r => { if (!r.ok) throw new Error("select failed"); loadFonts(); status("Using " + label, "ok"); })
               .catch(e => status("Error: " + e, "bad"));
           }));
         }
         actions.appendChild(actionBtn("Delete", () => {
-          if (!confirm("Delete " + label + "?")) return;
+          if (!confirm("Delete " + item.name + "?")) return;
           fetch("/api/fonts/delete", {
             method: "POST",
             headers: { "Content-Type": "application/x-www-form-urlencoded" },
             body: "name=" + encodeURIComponent(item.name)
-          }).then(r => { if (!r.ok) throw new Error("delete failed"); loadFonts(); status("Deleted " + label, "ok"); })
+          }).then(r => { if (!r.ok) throw new Error("delete failed"); loadFonts(); status("Deleted " + item.name, "ok"); })
             .catch(e => status("Error: " + e, "bad"));
         }, "danger"));
         row.appendChild(meta);
