@@ -29,5 +29,4 @@ idf_component_register(
 target_link_libraries(${COMPONENT_LIB} INTERFACE
     "-Wl,--wrap=panic_print_backtrace"
     "-Wl,--wrap=panic_abort"
-    "-Wl,--wrap=bootloader_common_check_efuse_blk_validity"
 )

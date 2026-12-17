@@ -13,7 +13,6 @@ src/ui/               screen stack, list UI, localized UI text
 src/update/           SD firmware image verification + OTA flashing
 src/network/          Wi-Fi, resumable CRC-verified file transfer, browser clock sync
 src/screens/          home, browser, reader, chapters, settings, fonts, update
-src/platform/         chip workarounds
 lib/hal               X4 Classic ESP-IDF hardware drivers (GPIO buttons, CW2017, PCF8563, QMI8658, deep sleep)
 lib/Gfx               portrait framebuffer + UI text
 lib/ingest            EPUB, MOBI/AZW3, text → Atom IR + 1-bit picture sidecar
@@ -34,7 +33,7 @@ Firmware update from SD (same idea as CrossPoint):
 - Settings → **Update firmware** → pick a `.bin` → confirm.
 - Recovery picker: hold **Down + Power** at wake (side-right + power). Side-left is GPIO0, a boot strap. Back returns to home.
 
-Reading needs a TrueType file. Put a `.ttf`, `.otf`, or `.ttc` in `/.yomu/fonts/` and select it. There is no built-in reading face. The FreeType build in `lib/FreeInkFont` has no CFF driver, so a CFF OpenType such as Hiragino Mincho will not open. Use a TrueType or TrueType-collection face. Individual TrueType faces inside a `.ttc` can be chosen in Settings → Fonts. If a separate font file containing `gothic` or `sans` in its name is present in `/.yomu/fonts/`, it is automatically used for CSS sans/gothic runs. Horizontal Latin uses the full em cell. Vertical punctuation uses the face's vertical metrics when it has them.
+Reading needs a TrueType file. Put a `.ttf`, `.otf`, or `.ttc` in `/.yomu/fonts/` and select it. There is no built-in reading face. The FreeType build in `lib/FreeInkFont` has no CFF driver, so a CFF OpenType such as Hiragino Mincho will not open. Use a TrueType or TrueType-collection face. Individual TrueType faces inside a `.ttc` can be chosen in Settings → Fonts. If a separate font file containing `gothic` or `sans` in its name is present in `/.yomu/fonts/`, it is automatically used for CSS sans/gothic runs. Horizontal Latin uses proportional advances from the face. Vertical punctuation uses the face's vertical metrics when it has them.
 
 The stock Xteink updater is gone once this firmware is installed.
 

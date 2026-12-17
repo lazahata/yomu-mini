@@ -9,15 +9,16 @@ Internal DRAM is still the scarce resource: one framebuffer, Wi-Fi, and the
 32 KB deflate window live there. **Fragmentation, not total usage, is what
 kills a large internal allocation.** Free-heap can read fine while the largest
 free block is too small. 8 MB of octal PSRAM holds the reading face, FreeType,
-and the glyph cache (`fiFontMalloc` / `MALLOC_CAP_SPIRAM`). Do not put the
-deflate window or the framebuffer in PSRAM.
+the glyph cache (`fiFontMalloc` / `MALLOC_CAP_SPIRAM`), `ScratchHeap`, and
+transient ingest tables (`FaceRule[]` allocated via `calloc` > 4 KB rather than
+static DRAM BSS). Do not put the deflate window or the framebuffer in PSRAM.
 
-`ScratchHeap` is the one large hole. `main` reserves it before the framebuffer
-so the framebuffer does not split the heap. Borrowers write
-`ScratchHeap::data()` and must not free it. `ScratchHeap::release()` hands the
-hole to the next large allocation. After Wi-Fi, only a restart gets a clean
-hole back. Do not malloc a second full-screen buffer; all painting is 1-bit
-directly into the `Gfx` framebuffer.
+`ScratchHeap` is the shared 1-bit picture scratch buffer reserved in PSRAM at
+boot and kept reserved while reading (`TypesetBook::open`). Borrowers write
+`ScratchHeap::data()` and must not free it. `WifiSession::begin()` calls
+`ScratchHeap::release()` and restarts on exit to return a clean heap. Do not
+malloc a second full-screen buffer; all painting is 1-bit directly into the
+`Gfx` framebuffer.
 
 ## Allocation decision procedure
 

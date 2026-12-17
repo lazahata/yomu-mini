@@ -23,6 +23,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Run host tests
+        run: make test
+
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
