@@ -33,7 +33,6 @@ enum class Item : uint8_t {
   GyroAutoOff,
   ClearCache,
   UpdateFirmware,
-  Back,
 };
 
 struct ItemList {
@@ -44,13 +43,13 @@ struct ItemList {
 constexpr Item kItemsWithTilt[] = {
     Item::Sleep,      Item::Refresh,        Item::Night,      Item::Font,
     Item::FontSize,   Item::Margin,         Item::Tilt,       Item::GyroAutoOff,
-    Item::ClearCache, Item::UpdateFirmware, Item::Back,
+    Item::ClearCache, Item::UpdateFirmware,
 };
 
 constexpr Item kItemsNoTilt[] = {
     Item::Sleep,      Item::Refresh,        Item::Night, Item::Font,
     Item::FontSize,   Item::Margin,         Item::ClearCache,
-    Item::UpdateFirmware, Item::Back,
+    Item::UpdateFirmware,
 };
 
 // Tilt page-turn is offered when the QMI8658 IMU answers.
@@ -175,8 +174,6 @@ const char* formatItemLabel(const Item item, char* buf, const size_t bufSize, co
       return cacheCleared ? uiText::cacheCleared : uiText::clearCache;
     case Item::UpdateFirmware:
       return uiText::updateFirmware;
-    case Item::Back:
-      return uiText::back;
   }
   return "";
 }
@@ -253,10 +250,6 @@ void SettingsScreen::loop() {
       case Item::UpdateFirmware:
         settings.save();
         goToFirmwareUpdate();
-        return;
-      case Item::Back:
-        settings.save();
-        finish();
         return;
     }
     settings.save();

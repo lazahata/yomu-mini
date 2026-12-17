@@ -24,7 +24,6 @@
   X(clearCacheConfirm, "キャッシュ削除: 確認?")         \
   X(cacheCleared, "キャッシュを削除しました")           \
   X(updateFirmware, "ファームウェア更新")               \
-  X(back, "戻る")                                       \
   X(serverStartFailed, "サーバーを開始できません")      \
   X(networkSsid, "ネットワーク: %s")                    \
   X(browserHint, "ブラウザ: 本・フォント・更新")        \
