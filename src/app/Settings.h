@@ -34,8 +34,16 @@ struct Settings {
   // Was the UI language. Kept so settings.bin stays the same size.
   uint8_t reservedLanguage = 0;
   uint8_t fontFaceIndex = 0;              // face index within a .ttc collection (0 for single-face files)
-  uint8_t fontEmPx = 40;                  // reading em size in px: 34 / 37 / 40 / 44 / 48
-  uint8_t topMarginPx = 0;                // top/bottom text margin in px: 0 / 16 / 32 (full-page pictures stay full bleed)
+  static constexpr uint8_t kFontEmMin = 48;
+  static constexpr uint8_t kFontEmMax = 60;
+  static constexpr uint8_t kFontEmStep = 2;
+  static constexpr uint8_t kFontEmDefault = 48;
+  uint8_t fontEmPx = kFontEmDefault;      // reading em size in px: 48..60 in 2px steps
+  static constexpr uint8_t kMarginMin = 4;
+  static constexpr uint8_t kMarginMax = 16;
+  static constexpr uint8_t kMarginStep = 2;
+  static constexpr uint8_t kMarginDefault = 4;
+  uint8_t topMarginPx = kMarginDefault;   // top/bottom text margin in px: 4..16 in 2px steps (full-page pictures stay full bleed)
 
   void load();
   void save() const;

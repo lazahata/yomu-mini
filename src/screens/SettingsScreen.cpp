@@ -62,36 +62,20 @@ ItemList activeItems() {
 }
 
 void bumpFontEm() {
-  switch (settings.fontEmPx) {
-    case 34:
-      settings.fontEmPx = 37;
-      break;
-    case 37:
-      settings.fontEmPx = 40;
-      break;
-    case 40:
-      settings.fontEmPx = 44;
-      break;
-    case 44:
-      settings.fontEmPx = 48;
-      break;
-    default:
-      settings.fontEmPx = 34;
-      break;
+  if (settings.fontEmPx < Settings::kFontEmMin || settings.fontEmPx >= Settings::kFontEmMax ||
+      ((settings.fontEmPx - Settings::kFontEmMin) % Settings::kFontEmStep) != 0) {
+    settings.fontEmPx = Settings::kFontEmMin;
+  } else {
+    settings.fontEmPx = static_cast<uint8_t>(settings.fontEmPx + Settings::kFontEmStep);
   }
 }
 
 void bumpMargin() {
-  switch (settings.topMarginPx) {
-    case 0:
-      settings.topMarginPx = 16;
-      break;
-    case 16:
-      settings.topMarginPx = 32;
-      break;
-    default:
-      settings.topMarginPx = 0;
-      break;
+  if (settings.topMarginPx < Settings::kMarginMin || settings.topMarginPx >= Settings::kMarginMax ||
+      ((settings.topMarginPx - Settings::kMarginMin) % Settings::kMarginStep) != 0) {
+    settings.topMarginPx = Settings::kMarginMin;
+  } else {
+    settings.topMarginPx = static_cast<uint8_t>(settings.topMarginPx + Settings::kMarginStep);
   }
 }
 
@@ -173,9 +157,6 @@ const char* formatItemLabel(const Item item, char* buf, const size_t bufSize, co
       snprintf(buf, bufSize, uiText::fontSizePx, settings.fontEmPx);
       return buf;
     case Item::Margin:
-      if (settings.topMarginPx == 0) {
-        return uiText::topMarginNone;
-      }
       snprintf(buf, bufSize, uiText::topMarginPx, settings.topMarginPx);
       return buf;
     case Item::Tilt:

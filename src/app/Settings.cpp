@@ -81,8 +81,8 @@ void Settings::load() {
     loaded.fontFaceIndex = 0;
   }
   if (loaded.version < 11) {
-    loaded.fontEmPx = 40;
-    loaded.topMarginPx = 0;
+    loaded.fontEmPx = kFontEmDefault;
+    loaded.topMarginPx = kMarginDefault;
   }
   loaded.version = VERSION;
   *this = loaded;
@@ -108,11 +108,11 @@ void Settings::load() {
   if (clockUtcOffsetQ > kUtcOffsetMax) {
     clockUtcOffsetQ = 48;
   }
-  if (fontEmPx != 34 && fontEmPx != 37 && fontEmPx != 40 && fontEmPx != 44 && fontEmPx != 48) {
-    fontEmPx = 40;
+  if (fontEmPx < kFontEmMin || fontEmPx > kFontEmMax || ((fontEmPx - kFontEmMin) % kFontEmStep) != 0) {
+    fontEmPx = kFontEmDefault;
   }
-  if (topMarginPx != 0 && topMarginPx != 16 && topMarginPx != 32) {
-    topMarginPx = 0;
+  if (topMarginPx < kMarginMin || topMarginPx > kMarginMax || ((topMarginPx - kMarginMin) % kMarginStep) != 0) {
+    topMarginPx = kMarginDefault;
   }
   LOG_INF("SET",
           "Loaded gyroOff=%u sec sleep=%u refresh=%u night=%u tilt=%u clock=%u tzq=%u font='%s'#%u em=%u margin=%u last='%s'",
