@@ -16,16 +16,15 @@ namespace {
 constexpr uint8_t kRegWhoAmI = 0x00;
 constexpr uint8_t kWhoAmIValue = 0x05;
 constexpr uint8_t kRegCtrl1 = 0x02;
-constexpr uint8_t kRegCtrl2 = 0x03;
 constexpr uint8_t kRegCtrl3 = 0x04;
 constexpr uint8_t kRegCtrl7 = 0x08;
 constexpr uint8_t kRegGxL = 0x3B;
 
 constexpr uint8_t kCtrl1AutoInc = 1u << 6;
 constexpr uint8_t kCtrl1SensorDisable = 1u << 0;
-constexpr uint8_t kCtrl2Fs2gOdr117Hz = 0x06;
 constexpr uint8_t kCtrl3Fs512DpsOdr117Hz = (0b101u << 4) | 0x06;
-constexpr uint8_t kCtrl7EnableAccGyro = 0x03;
+// QMI8658 CTRL7: bit0 = aEN (accel), bit1 = gEN (gyro). Only gyro is used.
+constexpr uint8_t kCtrl7EnableGyro = 0x02;
 constexpr uint8_t kCtrl7DisableAll = 0x00;
 
 constexpr float kGyroDpsPerLsb = 1.0f / 64.0f;  // +/-512 dps
@@ -69,9 +68,7 @@ void HalTiltSensor::begin() {
 
   const bool configured = x4ci2c::writeReg(_addr, kRegCtrl7, kCtrl7DisableAll) &&
                           x4ci2c::writeReg(_addr, kRegCtrl1, kCtrl1AutoInc) &&
-                          x4ci2c::writeReg(_addr, kRegCtrl2, kCtrl2Fs2gOdr117Hz) &&
-                          x4ci2c::writeReg(_addr, kRegCtrl3, kCtrl3Fs512DpsOdr117Hz) &&
-                          x4ci2c::writeReg(_addr, kRegCtrl7, kCtrl7EnableAccGyro);
+                          x4ci2c::writeReg(_addr, kRegCtrl3, kCtrl3Fs512DpsOdr117Hz);
   if (!configured) {
     powerDown();
     _addr = 0;
@@ -80,6 +77,8 @@ void HalTiltSensor::begin() {
   }
 
   _available = true;
+  _consecutiveFailures = 0;
+  _lastFailMs = 0;
   _initMs = millis();
   _lastPollMs = _initMs;
   if (!powerDown()) {
@@ -91,17 +90,28 @@ void HalTiltSensor::begin() {
   LOG_INF("GYR", "QMI8658 initialized (0x%02X)", _addr);
 }
 
+void HalTiltSensor::recordFailure() {
+  _lastFailMs = millis();
+  ++_consecutiveFailures;
+  if (_consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+    _available = false;
+    LOG_ERR("GYR", "IMU disabled after %u failures", _consecutiveFailures);
+  }
+}
+
 bool HalTiltSensor::wake() {
   if (!_available) {
     return false;
   }
 
-  if (!x4ci2c::writeReg(_addr, kRegCtrl1, kCtrl1AutoInc) || !x4ci2c::writeReg(_addr, kRegCtrl7, kCtrl7EnableAccGyro)) {
+  if (!x4ci2c::writeReg(_addr, kRegCtrl1, kCtrl1AutoInc) || !x4ci2c::writeReg(_addr, kRegCtrl7, kCtrl7EnableGyro)) {
     LOG_ERR("GYR", "IMU wake failed");
+    recordFailure();
     return false;
   }
 
   const unsigned long now = millis();
+  _consecutiveFailures = 0;
   _lastPollMs = now;
   _lastTiltMs = now;
   _wakeMs = now;
@@ -116,9 +126,11 @@ bool HalTiltSensor::deepSleep() {
 
   if (!powerDown()) {
     LOG_ERR("GYR", "IMU sleep failed");
+    recordFailure();
     return false;
   }
 
+  _consecutiveFailures = 0;
   clearPendingEvents();
   _inTilt = false;
   _isAwake = false;
@@ -130,20 +142,23 @@ void HalTiltSensor::update(const uint8_t mode, const uint8_t orientation, const 
     return;
   }
 
+  const unsigned long now = millis();
   const bool wantAwake = (mode != TiltPageTurn::TILT_OFF) && inReader;
-  if (wantAwake && !_isAwake) {
-    _isAwake = wake();
-    return;
-  }
-  if (!wantAwake && _isAwake) {
-    _isAwake = !deepSleep();
+  if (wantAwake != _isAwake) {
+    if (_consecutiveFailures > 0 && (now - _lastFailMs) < RETRY_BACKOFF_MS) {
+      return;
+    }
+    if (wantAwake) {
+      (void)wake();
+    } else {
+      (void)deepSleep();
+    }
     return;
   }
   if (!wantAwake) {
     return;
   }
 
-  const unsigned long now = millis();
   if ((now - _wakeMs) < WAKE_STABILIZE_MS) {
     return;
   }

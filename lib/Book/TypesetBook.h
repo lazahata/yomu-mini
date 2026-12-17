@@ -14,7 +14,7 @@
 
 class Gfx;
 
-// Japanese reader: EPUB (lazahata IR) or UTF-8 text → em-grid blit.
+// Japanese reader: EPUB, MOBI/AZW3, or UTF-8 text → em-grid blit.
 class TypesetBook {
  public:
   TypesetBook() = default;
@@ -64,7 +64,7 @@ class TypesetBook {
   // TIDA keeps that header and adds a 24-byte tail so a chapter window can
   // resume. Records then start at byte 48. Promotion back to TID9 only
   // happens for a complete prefix that starts at the first atom.
-  // Half-em brackets and inline pictures change page breaks, so TID7/TID8 rebuild.
+  // Format version TID9/TIDA (7-byte records) invalidates older page indexes.
   static constexpr uint32_t kIndexMagic = 0x39444954u;
   static constexpr uint32_t kIndexPartial = 0x41444954u;
   static constexpr uint32_t kIndexPayload = 24;
@@ -137,8 +137,11 @@ class TypesetBook {
   bool reopenFaceMaps();
   enum class IndexStep { Ok, NeedAtoms, Done, Error };
 
+  static bool endsWithI(const char* name, const char* ext);
+  static bool isPalmBook(const char* path);
+  static uint32_t fileSizeOf(const char* path);
+
   bool ingestTxt();
-  bool ingestEpub(ts::EpubBook::ProgressFn progress, void* progressCtx);
   bool ingestSlice(uint16_t maxSpines, ts::EpubBook::ProgressFn progress, void* progressCtx);
   bool loadIndex();
   bool beginRange(uint32_t origin, uint16_t spine);

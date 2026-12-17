@@ -10,9 +10,13 @@
 #include "HalStorage.h"
 #include "Logging.h"
 #include "esp_debug_helpers.h"
+#include "esp_memory_utils.h"
 #include "esp_private/esp_cpu_internal.h"
 #include "esp_private/esp_system_attr.h"
 #include "esp_private/panic_internal.h"
+#ifdef __XTENSA__
+#include "esp_cpu_utils.h"
+#endif
 
 #ifndef YOMU_VERSION
 #define YOMU_VERSION "dev"
@@ -23,6 +27,13 @@
 
 RTC_NOINIT_ATTR char panicMessage[256];
 RTC_NOINIT_ATTR HalSystem::StackFrame panicStack[MAX_PANIC_STACK_DEPTH];
+#ifdef __XTENSA__
+RTC_NOINIT_ATTR uint32_t panicBtPc[MAX_PANIC_STACK_DEPTH];
+RTC_NOINIT_ATTR uint32_t panicBtSp[MAX_PANIC_STACK_DEPTH];
+RTC_NOINIT_ATTR uint32_t panicBtCount;
+RTC_NOINIT_ATTR uint32_t panicExcCause;
+RTC_NOINIT_ATTR uint32_t panicExcVaddr;
+#endif
 // RTC_NOINIT is uninitialized on cold boot, so only this exact marker proves a
 // panic diagnostic was captured before the reset.
 RTC_NOINIT_ATTR volatile uint32_t panicCaptureMarker;
@@ -41,6 +52,9 @@ void IRAM_ATTR __wrap_panic_abort(const char* message) {
     panicMessage[i] = message[i];
   }
   panicMessage[i] = '\0';
+#ifdef __XTENSA__
+  panicBtCount = 0;
+#endif
   panicCaptureMarker = PANIC_CAPTURE_MAGIC;
 
   __real_panic_abort(message);
@@ -52,27 +66,70 @@ void IRAM_ATTR __wrap_panic_print_backtrace(const void* frame, int core) {
     return;
   }
 
-#if !__riscv
-  __real_panic_print_backtrace(frame, core);
-  return;
-#else
+  if (panicCaptureMarker != PANIC_CAPTURE_MAGIC) {
+    panicMessage[0] = '\0';
+  }
   for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
     panicStack[i].sp = 0;
   }
 
+#if defined(__XTENSA__)
+  const auto* xt = static_cast<const XtExcFrame*>(frame);
+  panicExcCause = static_cast<uint32_t>(xt->exccause);
+  panicExcVaddr = static_cast<uint32_t>(xt->excvaddr);
+
+  esp_backtrace_frame_t bt{};
+  bt.pc = static_cast<uint32_t>(xt->pc);
+  bt.sp = static_cast<uint32_t>(xt->a1);
+  bt.next_pc = static_cast<uint32_t>(xt->a0);
+  bt.exc_frame = xt;
+
+  uint32_t btCount = 0;
+  panicBtPc[btCount] = esp_cpu_process_stack_pc(bt.pc);
+  panicBtSp[btCount] = bt.sp;
+  ++btCount;
+
+  bool sane = esp_stack_ptr_is_sane(bt.sp) &&
+              (esp_ptr_executable(reinterpret_cast<const void*>(esp_cpu_process_stack_pc(bt.pc))) ||
+               xt->exccause == EXCCAUSE_INSTR_PROHIBITED);
+  while (sane && bt.next_pc != 0 && btCount < MAX_PANIC_STACK_DEPTH) {
+    if (!esp_backtrace_get_next_frame(&bt)) {
+      sane = false;
+    }
+    panicBtPc[btCount] = esp_cpu_process_stack_pc(bt.pc);
+    panicBtSp[btCount] = bt.sp;
+    ++btCount;
+  }
+  panicBtCount = btCount;
+
+  const uint32_t sp = static_cast<uint32_t>(xt->a1) & ~0x3u;
+  constexpr uint32_t kLineBytes = 8 * sizeof(uint32_t);
+  size_t depth = 0;
+  for (uint32_t off = 0; off < 1024 && depth < MAX_PANIC_STACK_DEPTH; off += kLineBytes) {
+    const uint32_t addr = sp + off;
+    if (!esp_ptr_in_dram(reinterpret_cast<const void*>(addr)) ||
+        !esp_ptr_in_dram(reinterpret_cast<const void*>(addr + kLineBytes - 1))) {
+      break;
+    }
+    const auto* spp = reinterpret_cast<const uint32_t*>(addr);
+    panicStack[depth].sp = addr;
+    for (int y = 0; y < 8; ++y) {
+      panicStack[depth].spp[y] = spp[y];
+    }
+    ++depth;
+  }
+  panicCaptureMarker = PANIC_CAPTURE_MAGIC;
+
+  __real_panic_print_backtrace(frame, core);
+#elif defined(__riscv)
   // Copied from components/esp_system/port/arch/riscv/panic_arch.c
   uint32_t sp = (uint32_t)((RvExcFrame*)frame)->sp;
   const int per_line = 8;
   int depth = 0;
   for (int x = 0; x < 1024; x += per_line * sizeof(uint32_t)) {
     uint32_t* spp = (uint32_t*)(sp + x);
-    // panic_print_hex(sp + x);
-    // panic_print_str(": ");
     panicStack[depth].sp = sp + x;
     for (int y = 0; y < per_line; y++) {
-      // panic_print_str("0x");
-      // panic_print_hex(spp[y]);
-      // panic_print_str(y == per_line - 1 ? "\r\n" : " ");
       panicStack[depth].spp[y] = spp[y];
     }
 
@@ -83,6 +140,8 @@ void IRAM_ATTR __wrap_panic_print_backtrace(const void* frame, int core) {
   }
   panicCaptureMarker = PANIC_CAPTURE_MAGIC;
 
+  __real_panic_print_backtrace(frame, core);
+#else
   __real_panic_print_backtrace(frame, core);
 #endif
 }
@@ -132,6 +191,11 @@ void clearPanic() {
   for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
     panicStack[i].sp = 0;
   }
+#ifdef __XTENSA__
+  panicBtCount = 0;
+  panicExcCause = 0;
+  panicExcVaddr = 0;
+#endif
   clearLastLogs();
 }
 
@@ -141,16 +205,26 @@ std::string getPanicInfo(bool full) {
   } else {
     std::string info;
 
-    info += "yomu version: " YOMU_VERSION;
-    info += "\n\nPanic reason: " + std::string(panicMessage);
-    info += "\n\nLast logs:\n" + getLastLogs();
-    info += "\n\nStack memory:\n";
-
     auto toHex = [](uint32_t value) {
       char buffer[9];
       snprintf(buffer, sizeof(buffer), "%08X", value);
       return std::string(buffer);
     };
+
+    info += "yomu version: " YOMU_VERSION;
+    info += "\n\nPanic reason: " + std::string(panicMessage);
+#ifdef __XTENSA__
+    if (panicCaptureMarker == PANIC_CAPTURE_MAGIC && panicBtCount > 0 && panicBtCount <= MAX_PANIC_STACK_DEPTH) {
+      info += "\n\nException: cause=0x" + toHex(panicExcCause) + " vaddr=0x" + toHex(panicExcVaddr);
+      info += "\nBacktrace:";
+      for (uint32_t i = 0; i < panicBtCount; ++i) {
+        info += " 0x" + toHex(panicBtPc[i]) + ":0x" + toHex(panicBtSp[i]);
+      }
+    }
+#endif
+    info += "\n\nLast logs:\n" + getLastLogs();
+    info += "\n\nStack memory:\n";
+
     for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
       if (panicStack[i].sp == 0) {
         break;

@@ -2,8 +2,37 @@
 
 #include <Gfx.h>
 #include <Memory.h>
+#include <Utf8.h>
 
 #include <cstdio>
+
+namespace {
+
+void encodeUtf8Cp(const uint32_t cp, char out[5]) {
+  if (cp < 0x80) {
+    out[0] = static_cast<char>(cp);
+    out[1] = '\0';
+  } else if (cp < 0x800) {
+    out[0] = static_cast<char>(0xC0u | (cp >> 6));
+    out[1] = static_cast<char>(0x80u | (cp & 0x3Fu));
+    out[2] = '\0';
+  } else if (cp < 0x10000) {
+    out[0] = static_cast<char>(0xE0u | (cp >> 12));
+    out[1] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+    out[2] = static_cast<char>(0x80u | (cp & 0x3Fu));
+    out[3] = '\0';
+  } else if (cp <= 0x10FFFF) {
+    out[0] = static_cast<char>(0xF0u | (cp >> 18));
+    out[1] = static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+    out[2] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+    out[3] = static_cast<char>(0x80u | (cp & 0x3Fu));
+    out[4] = '\0';
+  } else {
+    out[0] = '\0';
+  }
+}
+
+}  // namespace
 
 bool BookFace::load(const char* path, const uint32_t lruMaxBytes, const bool wantRuby, const int faceIndex,
                     const uint8_t emPx) {
@@ -116,8 +145,43 @@ int BookFace::drawUtf8(Gfx& gfx, const int fontId, const int x, const int y, con
   if (raster) {
     return raster->drawUtf8(gfx, fontId, x, y, text, black, maxX);
   }
-  gfx.drawText(fontId, x, y, text ? text : "", black);
-  return text ? gfx.textWidth(fontId, text) : 0;
+  if (!text || text[0] == '\0') {
+    return 0;
+  }
+  if (maxX <= 0) {
+    gfx.drawText(fontId, x, y, text, black);
+    return gfx.textWidth(fontId, text);
+  }
+  const EpdFontFamily* family = gfx.font(fontId);
+  int cursorX = x;
+  const unsigned char* p = reinterpret_cast<const unsigned char*>(text);
+  uint32_t cp = 0;
+  while ((cp = utf8NextCodepoint(&p))) {
+    if (utf8IsCombiningMark(cp)) {
+      continue;
+    }
+    int est = 0;
+    if (family && family->hasCodepoint(cp)) {
+      const EpdGlyph* g = family->getGlyph(cp);
+      est = g ? fp4::toPixel(g->advanceX) : 0;
+    } else {
+      char u8[5];
+      encodeUtf8Cp(cp, u8);
+      est = gfx.textWidth(fontId, u8);
+    }
+    if (est > 0 && cursorX + est > maxX) {
+      break;
+    }
+    const int adv = gfx.drawCodepoint(fontId, cursorX, y, cp, black);
+    if (adv <= 0) {
+      continue;
+    }
+    cursorX += adv;
+    if (cursorX >= maxX) {
+      break;
+    }
+  }
+  return cursorX - x;
 }
 
 void BookFace::metricsId(char* out, const size_t outSize) const {

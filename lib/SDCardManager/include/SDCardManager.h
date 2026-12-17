@@ -21,8 +21,6 @@ class SDCardManager {
   bool begin();
   bool ready() const { return initialized; }
 
-  uint64_t sdTotalBytes() const { return cachedTotalBytes; }
-  uint64_t sdUsedBytes();
   bool freeBytes(uint64_t* out);
   bool recoverCard(uint8_t* errorBefore);
 
@@ -46,13 +44,11 @@ class SDCardManager {
 
  private:
   static SDCardManager instance;
+  static constexpr int kMaxRemoveDirDepth = 16;
+
+  bool removeDirDepth(const char* path, int depth);
 
   bool initialized = false;
-  static constexpr uint32_t USED_BYTES_CACHE_TTL_MS = 20000;
-  uint64_t cachedTotalBytes = 0;
-  uint64_t cachedUsedBytes = 0;
-  uint32_t cachedUsedBytesAt = 0;
-  bool cachedUsedBytesValid = false;
 
   FsVolume _vol;
   freeink::SdmmcBlockDevice* _dev = nullptr;  // owned, created in begin()

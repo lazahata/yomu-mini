@@ -11,7 +11,7 @@ namespace x4ci2c {
 namespace {
 
 constexpr int kTimeoutMs = 50;
-constexpr size_t kMaxDevices = 4;
+constexpr size_t kMaxDevices = 8;
 constexpr size_t kMaxWriteLen = 16;
 
 struct DeviceEntry {

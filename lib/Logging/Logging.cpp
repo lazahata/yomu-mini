@@ -135,9 +135,11 @@ bool sanitizeLogHead() {
 }
 
 void clearLastLogs() {
+  portENTER_CRITICAL(&logMux);
   for (size_t i = 0; i < MAX_LOG_LINES; i++) {
     logMessages[i][0] = '\0';
   }
   logHead = 0;
   rtcLogMagic = LOG_RTC_MAGIC;
+  portEXIT_CRITICAL(&logMux);
 }

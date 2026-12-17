@@ -18,10 +18,8 @@ class HalDisplay {
 
   // Pass seamless=true on any path where the panel already shows the
   // content it should after begin() returns (silent reboot's popup,
-  // sleep-wake with a restored buffer). Skips the wakeup-gated
-  // requestResync() and defuses the SDK's X3 _x3InitialFullSyncsRemaining
-  // counter; otherwise the first two paints get promoted to FULL
-  // (~770ms each on X3).
+  // sleep-wake with a restored buffer) to skip the wakeup-gated
+  // requestResync() and initial full-sync promotion.
   void begin(bool seamless = false);
 
   // Display dimensions

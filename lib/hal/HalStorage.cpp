@@ -1,6 +1,7 @@
 #include "HalStorage.h"
 
 #include <Logging.h>
+#include <Memory.h>
 #include <SDCardManager.h>
 
 #include <cassert>
@@ -52,7 +53,17 @@ HalFile& HalFile::operator=(HalFile&&) = default;
 
 HalFile HalStorage::open(const char* path, const oflag_t oflag) {
   StorageLock lock;
-  return HalFile(std::make_unique<HalFile::Impl>(SDCard.open(path, oflag)));
+  FsFile fsFile = SDCard.open(path, oflag);
+  if (!fsFile) {
+    return HalFile();
+  }
+  auto impl = makeUniqueNoThrow<HalFile::Impl>(std::move(fsFile));
+  if (!impl) {
+    LOG_ERR("SD", "OOM allocating HalFile::Impl (%zu B)", sizeof(HalFile::Impl));
+    fsFile.close();
+    return HalFile();
+  }
+  return HalFile(std::move(impl));
 }
 
 bool HalStorage::mkdir(const char* path, const bool pFlag) { HAL_STORAGE_WRAPPED_CALL(mkdir, path, pFlag); }
@@ -76,9 +87,19 @@ bool HalStorage::recoverCard(uint8_t* errorBefore) {
 bool HalStorage::openFileForRead(const char* moduleName, const char* path, HalFile& file) {
   StorageLock lock;
   FsFile fsFile;
-  bool ok = SDCard.openFileForRead(moduleName, path, fsFile);
-  file = HalFile(std::make_unique<HalFile::Impl>(std::move(fsFile)));
-  return ok;
+  if (!SDCard.openFileForRead(moduleName, path, fsFile)) {
+    file = HalFile();
+    return false;
+  }
+  auto impl = makeUniqueNoThrow<HalFile::Impl>(std::move(fsFile));
+  if (!impl) {
+    LOG_ERR(moduleName, "OOM allocating HalFile::Impl (%zu B)", sizeof(HalFile::Impl));
+    fsFile.close();
+    file = HalFile();
+    return false;
+  }
+  file = HalFile(std::move(impl));
+  return true;
 }
 
 bool HalStorage::openFileForRead(const char* moduleName, const std::string& path, HalFile& file) {
@@ -88,9 +109,19 @@ bool HalStorage::openFileForRead(const char* moduleName, const std::string& path
 bool HalStorage::openFileForWrite(const char* moduleName, const char* path, HalFile& file) {
   StorageLock lock;
   FsFile fsFile;
-  bool ok = SDCard.openFileForWrite(moduleName, path, fsFile);
-  file = HalFile(std::make_unique<HalFile::Impl>(std::move(fsFile)));
-  return ok;
+  if (!SDCard.openFileForWrite(moduleName, path, fsFile)) {
+    file = HalFile();
+    return false;
+  }
+  auto impl = makeUniqueNoThrow<HalFile::Impl>(std::move(fsFile));
+  if (!impl) {
+    LOG_ERR(moduleName, "OOM allocating HalFile::Impl (%zu B)", sizeof(HalFile::Impl));
+    fsFile.close();
+    file = HalFile();
+    return false;
+  }
+  file = HalFile(std::move(impl));
+  return true;
 }
 
 bool HalStorage::openFileForWrite(const char* moduleName, const std::string& path, HalFile& file) {
@@ -175,7 +206,17 @@ bool HalFile::close() {
 HalFile HalFile::openNextFile() {
   HalStorage::StorageLock lock;
   assert(impl != nullptr);
-  return HalFile(std::make_unique<Impl>(impl->file.openNextFile()));
+  FsFile next = impl->file.openNextFile();
+  if (!next) {
+    return HalFile();
+  }
+  auto nextImpl = makeUniqueNoThrow<Impl>(std::move(next));
+  if (!nextImpl) {
+    LOG_ERR("SD", "OOM allocating HalFile::Impl (%zu B)", sizeof(Impl));
+    next.close();
+    return HalFile();
+  }
+  return HalFile(std::move(nextImpl));
 }
 bool HalFile::isOpen() const { return impl != nullptr && impl->file.isOpen(); }
 HalFile::operator bool() const { return isOpen(); }

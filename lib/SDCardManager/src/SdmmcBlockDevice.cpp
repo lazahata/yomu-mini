@@ -64,6 +64,7 @@ bool SdmmcBlockDevice::begin() {
     gpio_set_level(sdPwr, 0);
     delay(120);
 
+    memset(card, 0, sizeof(*card));
     esp_err_t e = sdmmc_card_init(&host, card);
     if (e != ESP_OK && card->csd.capacity == 0) {
       mountErr = e;

@@ -51,6 +51,7 @@ bool cwReset() {
 bool cwWaitUntilReady() {
   bool versionReady = false;
   for (int i = 0; i < 50; ++i) {
+    feedLoopWDT();
     uint8_t version = 0;
     if (x4ci2c::readReg8(x4c::kAddrCw2017, kCwRegVersion, version) && cwVersionIsRunning(version)) {
       versionReady = true;
@@ -61,6 +62,7 @@ bool cwWaitUntilReady() {
   if (!versionReady) return false;
 
   for (int i = 0; i < 30; ++i) {
+    feedLoopWDT();
     uint8_t soc = 0;
     if (x4ci2c::readReg8(x4c::kAddrCw2017, kCwRegSoc, soc) && soc <= 100) return true;
     delay(100);
@@ -218,6 +220,7 @@ void HalPowerManager::startDeepSleep(HalGPIO& /*gpio*/) const {
   pwrCfg.pull_up_en = GPIO_PULLUP_ENABLE;
   gpio_config(&pwrCfg);
   while (gpio_get_level(static_cast<gpio_num_t>(x4c::kBtnPower)) == 0) {
+    feedLoopWDT();
     delay(50);
   }
 

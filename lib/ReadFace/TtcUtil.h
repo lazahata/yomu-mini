@@ -68,7 +68,8 @@ inline bool resolveFace(HalFile& file, const uint32_t fileSize, const int faceIn
     return faceIndex == 0;
   }
   const uint32_t n = be32(hdr + 8);
-  if (n == 0 || static_cast<uint32_t>(faceIndex) >= n) {
+  constexpr uint32_t kMaxTtcFonts = (0xFFFFFFFFu - 12u) / 4u;
+  if (n == 0 || n > kMaxTtcFonts || static_cast<uint32_t>(faceIndex) >= n) {
     return false;
   }
   const uint32_t entOff = 12u + static_cast<uint32_t>(faceIndex) * 4u;

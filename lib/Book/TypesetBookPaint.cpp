@@ -89,6 +89,7 @@ void blitPictureBox(Gfx& gfx, const uint8_t* bits, const int pageW, const int pa
   }
 }
 
+#if LOG_LEVEL >= 3
 // Black pixels in a logical square. Bit 0 is black, same map as Gfx::drawPixel.
 uint16_t cellBlack(const Gfx& gfx, const int x, const int y, const int size) {
   const uint8_t* fb = gfx.frameBuffer();
@@ -142,6 +143,7 @@ int writeUtf8(const uint32_t cp, char* out) {
   out[0] = '?';
   return 1;
 }
+#endif
 
 void pxInk(Gfx& gfx, const int x, const int y) { gfx.drawPixel(x, y, true); }
 
@@ -481,6 +483,7 @@ void TypesetBook::paint(Gfx& gfx) {
     }
     const bool vert = !ts::runRubyAbove(g);
     const int adv = ts::runAdvance(g);
+    const int runEm = g.size > 0 ? static_cast<int>(g.size) : em;
     const bool tcyRun = ts::runTcy(g) && g.rubyCount > 1;
     BookFace* ink = ((g.flags & ts::kRunGothic) != 0 && gothic.loaded()) ? &gothic : &font;
     auto pickGlyph = [&](BookFace*& used, const uint32_t raw) -> uint16_t {
@@ -524,7 +527,7 @@ void TypesetBook::paint(Gfx& gfx) {
         const bool bold = (g.flags & ts::kRunBold) != 0;
         const bool half = (g.flags & ts::kRunHalfCell) != 0;
         const bool rot90 = ts::runRotate90(g);
-        const int face = g.size > 0 ? static_cast<int>(g.size) : em;
+        const int face = runEm;
         const bool proportional = adv != face;
         if (half || bold || rot90 || face != em || proportional) {
           int cellW = vert ? face : adv;
@@ -543,26 +546,26 @@ void TypesetBook::paint(Gfx& gfx) {
       }
     }
 
-    if (g.emphasis != 0 && em > 0) {
+    if (g.emphasis != 0 && runEm > 0) {
       const bool hasRuby = !ts::runTcy(g) && g.rubyCount > 0;
-      int gap = em / (hasRuby ? 10 : 4);
+      int gap = runEm / (hasRuby ? 10 : 4);
       if (gap < 1) {
         gap = 1;
       }
       if (g.emphasis == ts::kEmLine) {
-        int thick = em / 14;
+        int thick = runEm / 14;
         if (thick < 1) {
           thick = 1;
         }
         if (vert) {
-          gfx.fillRect(g.x + em + gap, g.y, thick, adv, true);
+          gfx.fillRect(g.x + runEm + gap, g.y, thick, adv, true);
         } else {
           gfx.fillRect(g.x, g.y - gap - thick, adv, thick, true);
         }
       } else {
-        const int cx = vert ? g.x + em + gap : g.x + adv / 2;
+        const int cx = vert ? g.x + runEm + gap : g.x + adv / 2;
         const int cy = vert ? g.y + adv / 2 : g.y - gap;
-        paintMark(gfx, g.emphasis, cx, cy, em, vert);
+        paintMark(gfx, g.emphasis, cx, cy, runEm, vert);
       }
     }
 
@@ -628,7 +631,7 @@ void TypesetBook::paint(Gfx& gfx) {
     };
     const ts::RubyAlong along = ts::placeRubyAlong(static_cast<int16_t>(origin), static_cast<int16_t>(span),
                                                    static_cast<int16_t>(rubyEm), g.rubyCount, !blocks(-1), !blocks(1));
-    const int beside = g.emphasis ? em * 28 / 100 : 0;
+    const int beside = g.emphasis ? runEm * 28 / 100 : 0;
     for (uint8_t r = 0; r < g.rubyCount; ++r) {
       uint16_t rid = font.glyphId(g.ruby[r]);
       if (rid == 0xFFFF) {
@@ -638,7 +641,7 @@ void TypesetBook::paint(Gfx& gfx) {
         continue;
       }
       const int at = along.start + r * along.pitch;
-      const int rx = vert ? g.x + em + beside : at;
+      const int rx = vert ? g.x + runEm + beside : at;
       const int ry = vert ? at : g.y - rubyEm - beside;
       const uint16_t drawRid = vert ? font.vertGlyphId(rid) : rid;
       font.blit(gfx, rx, ry, drawRid, true, false);
@@ -648,6 +651,11 @@ void TypesetBook::paint(Gfx& gfx) {
 }
 
 void TypesetBook::logPaintedGlyphs(Gfx& gfx, const uint32_t pageIndex) const {
+#if LOG_LEVEL < 3
+  (void)gfx;
+  (void)pageIndex;
+  return;
+#else
   const ReadFace::CacheStats st = font.cacheStats();
   if (loadedPicture != 0) {
     LOG_INF("TS", "gly p%lu picture=%u", static_cast<unsigned long>(pageIndex + 1), loadedPicture);
@@ -758,6 +766,8 @@ void TypesetBook::logPaintedGlyphs(Gfx& gfx, const uint32_t pageIndex) const {
       continue;
     }
 
+    const bool vert = !ts::runRubyAbove(g);
+    const bool useVert = vert && !ts::runRotate90(g);
     const int drawX = g.x;
     const int drawY = g.y;
     const int box = (g.flags & ts::kRunHalfCell) != 0 ? ts::runAdvance(g) : em;
@@ -765,6 +775,9 @@ void TypesetBook::logPaintedGlyphs(Gfx& gfx, const uint32_t pageIndex) const {
       uint16_t id = font.glyphId(g.cp);
       if (id == 0xFFFF) {
         id = font.glyphId(fallbackCp(g.cp));
+      }
+      if (id != 0xFFFF && useVert) {
+        id = font.vertGlyphId(id);
       }
       token(g.cp, id, false, drawX, drawY, box, g.flags, true);
     }
@@ -780,10 +793,14 @@ void TypesetBook::logPaintedGlyphs(Gfx& gfx, const uint32_t pageIndex) const {
       if (id == 0xFFFF) {
         id = font.glyphId(fallbackCp(cp));
       }
+      if (id != 0xFFFF && vert) {
+        id = font.vertGlyphId(id);
+      }
       token(cp, id, true, 0, 0, rubyEm, g.flags, false);
     }
   }
   flush();
+#endif
 }
 
 bool TypesetBook::drawPage(Gfx& gfx, const uint32_t pageIndex, int& pagesUntilFullRefresh,
@@ -799,7 +816,7 @@ bool TypesetBook::drawPage(Gfx& gfx, const uint32_t pageIndex, int& pagesUntilFu
     return false;
   }
   const unsigned long layMs = millis() - tLay;
-  // SD and the panel share SPI. Read the picture before the refresh starts.
+  // Read full-page picture from SD into ScratchHeap before painting.
   const unsigned long tPic = millis();
   pictureBits = nullptr;
   scratchPic = 0;
@@ -819,7 +836,7 @@ bool TypesetBook::drawPage(Gfx& gfx, const uint32_t pageIndex, int& pagesUntilFu
   const unsigned long tInk = millis();
   paint(gfx);
   const unsigned long inkMs = millis() - tInk;
-  // After the displayed ink frame, before the refresh takes the SPI bus.
+  // Optional glyph audit after painting, before presenting to the panel.
   const unsigned long tGly = millis();
   logPaintedGlyphs(gfx, pageIndex);
   const unsigned long glyMs = millis() - tGly;

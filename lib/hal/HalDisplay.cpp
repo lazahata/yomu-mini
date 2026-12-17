@@ -4,7 +4,7 @@
 // Global HalDisplay instance
 HalDisplay display;
 
-// Pins are unused. begin() takes them from BoardConfig::ACTIVE.
+// Pins are configured inside FreeInkDisplay::begin() from X4cPins.
 HalDisplay::HalDisplay() : einkDisplay(-1, -1, -1, -1, -1, -1) {}
 
 HalDisplay::~HalDisplay() {}
@@ -13,9 +13,8 @@ void HalDisplay::begin(bool seamless) {
   einkDisplay.begin();
 
   if (seamless) {
-    // Defuse the SDK's X3 _x3InitialFullSyncsRemaining counter (no-op on X4)
-    // so the first paint isn't promoted to FULL (~770ms). Skips the wakeup-
-    // gated requestResync() below for the same reason.
+    // Skip initial full-sync promotion and the wakeup-gated requestResync()
+    // below when the panel already displays the intended image.
     einkDisplay.skipInitialResync();
     return;
   }

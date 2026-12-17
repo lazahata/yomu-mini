@@ -158,11 +158,39 @@ void fillRowMask(uint8_t* mask, const uint8_t* src, const uint8_t em, const int 
 }
 
 void* cacheAlloc(const size_t bytes) {
+#if defined(ESP_PLATFORM) && defined(BOARD_HAS_PSRAM)
+  return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
   void* p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!p) {
     p = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
   }
   return p;
+#endif
+}
+
+void encodeUtf8Cp(const uint32_t cp, char out[5]) {
+  if (cp < 0x80) {
+    out[0] = static_cast<char>(cp);
+    out[1] = '\0';
+  } else if (cp < 0x800) {
+    out[0] = static_cast<char>(0xC0u | (cp >> 6));
+    out[1] = static_cast<char>(0x80u | (cp & 0x3Fu));
+    out[2] = '\0';
+  } else if (cp < 0x10000) {
+    out[0] = static_cast<char>(0xE0u | (cp >> 12));
+    out[1] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+    out[2] = static_cast<char>(0x80u | (cp & 0x3Fu));
+    out[3] = '\0';
+  } else if (cp <= 0x10FFFF) {
+    out[0] = static_cast<char>(0xF0u | (cp >> 18));
+    out[1] = static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+    out[2] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+    out[3] = static_cast<char>(0x80u | (cp & 0x3Fu));
+    out[4] = '\0';
+  } else {
+    out[0] = '\0';
+  }
 }
 
 uint16_t capFor(const uint32_t budget, const uint16_t stride) {
@@ -184,10 +212,15 @@ unsigned long ReadFace::streamRead(void* ctx, const unsigned long offset, unsign
   if (count == 0 || !buffer) {
     return 0;
   }
+  const uint64_t totalVirtual = static_cast<uint64_t>(self->fileSize) + self->ttcHeaderLen;
   unsigned long done = 0;
   while (done < count) {
-    const unsigned long vpos = offset + done;
-    if (vpos < self->ttcHeaderLen) {
+    const uint64_t vpos64 = static_cast<uint64_t>(offset) + done;
+    if (vpos64 >= totalVirtual) {
+      break;
+    }
+    if (vpos64 < self->ttcHeaderLen) {
+      const uint32_t vpos = static_cast<uint32_t>(vpos64);
       unsigned long n = count - done;
       const unsigned long avail = self->ttcHeaderLen - vpos;
       if (n > avail) {
@@ -197,7 +230,11 @@ unsigned long ReadFace::streamRead(void* ctx, const unsigned long offset, unsign
       done += n;
       continue;
     }
-    const unsigned long pos = vpos - self->ttcHeaderLen;
+    const uint64_t pos64 = vpos64 - self->ttcHeaderLen;
+    if (pos64 >= self->fileSize) {
+      break;
+    }
+    const uint32_t pos = static_cast<uint32_t>(pos64);
     const uint8_t* hit = nullptr;
     unsigned long have = 0;
     for (uint8_t i = 0; i < self->spanCount; ++i) {
@@ -205,7 +242,7 @@ unsigned long ReadFace::streamRead(void* ctx, const unsigned long offset, unsign
       if (pos < span.fileOff || span.len == 0) {
         continue;
       }
-      const unsigned long delta = pos - span.fileOff;
+      const uint32_t delta = pos - span.fileOff;
       if (delta >= span.len) {
         continue;
       }
@@ -223,6 +260,10 @@ unsigned long ReadFace::streamRead(void* ctx, const unsigned long offset, unsign
       continue;
     }
     unsigned long hole = count - done;
+    const unsigned long fileRem = self->fileSize - pos;
+    if (hole > fileRem) {
+      hole = fileRem;
+    }
     for (uint8_t i = 0; i < self->spanCount; ++i) {
       const CacheSpan& span = self->spans[i];
       if (span.fileOff > pos && span.fileOff - pos < hole) {
@@ -367,6 +408,7 @@ bool ReadFace::reopenFile() {
     error = "font missing";
     return false;
   }
+  file.probeContiguous();
   return true;
 }
 
@@ -535,10 +577,23 @@ bool ReadFace::loadTableCache() {
     used += rec.len;
   }
 
+  auto sumSpans = [](const Range* ranges, const int nRanges, uint32_t& outTotal) -> bool {
+    uint32_t sum = 0;
+    for (int i = 0; i < nRanges; ++i) {
+      if (ranges[i].len > kCacheBudget - sum) {
+        return false;
+      }
+      sum += ranges[i].len;
+    }
+    outTotal = sum;
+    return true;
+  };
+
   Range merged[kMaxSfntTables + 2];
   int nMerged = 0;
+  uint32_t total = 0;
   buildSpans(merged, nMerged);
-  while (nMerged > kMaxSpans) {
+  while (nMerged > kMaxSpans || !sumSpans(merged, nMerged, total)) {
     int worst = -1;
     for (int i = 0; i < nRec; ++i) {
       if (!recs[i].keep) {
@@ -555,15 +610,8 @@ bool ReadFace::loadTableCache() {
     recs[worst].keep = false;
     buildSpans(merged, nMerged);
   }
-  if (nMerged == 0) {
+  if (nMerged == 0 || total == 0) {
     return true;
-  }
-  uint32_t total = 0;
-  for (int i = 0; i < nMerged; ++i) {
-    if (merged[i].len > kCacheBudget - total) {
-      return true;
-    }
-    total += merged[i].len;
   }
   const size_t spiram = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
   if (spiram < static_cast<size_t>(total) + 64 * 1024) {
@@ -860,17 +908,20 @@ const uint8_t* ReadFace::cacheIn(Lru& t, const uint16_t bodyId, const bool ruby,
   if (!t.pixels || t.cap == 0) {
     return nullptr;
   }
+  auto stampRecency = [&](const uint16_t idx) {
+    if (t.clock == 0xFFFF) {
+      for (uint16_t j = 0; j < t.used; ++j) {
+        t.entries[j].recency = static_cast<uint16_t>(t.entries[j].recency / 2);
+      }
+      t.clock = 0x8000;
+    }
+    t.entries[idx].recency = ++t.clock;
+  };
   uint16_t victim = 0;
   uint16_t oldest = 0xFFFF;
   for (uint16_t i = 0; i < t.used; ++i) {
     if (t.entries[i].id == bodyId && t.entries[i].style == style) {
-      t.entries[i].recency = ++t.clock;
-      if (t.clock == 0xFFFF) {
-        for (uint16_t j = 0; j < t.used; ++j) {
-          t.entries[j].recency = static_cast<uint16_t>(t.entries[j].recency / 2);
-        }
-        t.clock = 0x8000;
-      }
+      stampRecency(i);
       ++statHit;
       return t.pixels + static_cast<size_t>(i) * t.stride;
     }
@@ -899,7 +950,7 @@ const uint8_t* ReadFace::cacheIn(Lru& t, const uint16_t bodyId, const bool ruby,
   }
   t.entries[slot].id = bodyId;
   t.entries[slot].style = style;
-  t.entries[slot].recency = ++t.clock;
+  stampRecency(slot);
   return dest;
 }
 
@@ -1100,11 +1151,42 @@ int ReadFace::drawUtf8(Gfx& gfx, const int fontId, const int x, const int y, con
   if (!text || text[0] == '\0') {
     return 0;
   }
-  if (!opened) {
-    gfx.drawText(fontId, x, y, text, black);
-    return gfx.textWidth(fontId, text);
-  }
   const EpdFontFamily* family = gfx.font(fontId);
+  if (!opened) {
+    if (maxX <= 0) {
+      gfx.drawText(fontId, x, y, text, black);
+      return gfx.textWidth(fontId, text);
+    }
+    int cursorX = x;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(text);
+    uint32_t cp = 0;
+    while ((cp = utf8NextCodepoint(&p))) {
+      if (utf8IsCombiningMark(cp)) {
+        continue;
+      }
+      int est = 0;
+      if (family && family->hasCodepoint(cp)) {
+        const EpdGlyph* g = family->getGlyph(cp);
+        est = g ? fp4::toPixel(g->advanceX) : 0;
+      } else {
+        char u8[5];
+        encodeUtf8Cp(cp, u8);
+        est = gfx.textWidth(fontId, u8);
+      }
+      if (est > 0 && cursorX + est > maxX) {
+        break;
+      }
+      const int adv = gfx.drawCodepoint(fontId, cursorX, y, cp, black);
+      if (adv <= 0) {
+        continue;
+      }
+      cursorX += adv;
+      if (cursorX >= maxX) {
+        break;
+      }
+    }
+    return cursorX - x;
+  }
   const int lineH = family ? family->getData()->advanceY : 16;
   const int asc = family ? family->getData()->ascender : 12;
   int cell = asc > 0 ? asc : lineH;
@@ -1120,13 +1202,15 @@ int ReadFace::drawUtf8(Gfx& gfx, const int fontId, const int x, const int y, con
       continue;
     }
     if (family && family->hasCodepoint(cp)) {
-      const int adv = gfx.drawCodepoint(fontId, cursorX, y, cp, black);
+      const EpdGlyph* g = family->getGlyph(cp);
+      const int adv = g ? fp4::toPixel(g->advanceX) : 0;
       if (adv <= 0) {
         continue;
       }
       if (maxX > 0 && cursorX + adv > maxX) {
         break;
       }
+      gfx.drawCodepoint(fontId, cursorX, y, cp, black);
       cursorX += adv;
       continue;
     }
@@ -1139,14 +1223,22 @@ int ReadFace::drawUtf8(Gfx& gfx, const int fontId, const int x, const int y, con
       cursorX += cell;
       continue;
     }
+    if (maxX > 0) {
+      char u8[5];
+      encodeUtf8Cp(cp, u8);
+      const int w = gfx.textWidth(fontId, u8);
+      if (w > 0 && cursorX + w > maxX) {
+        break;
+      }
+    }
     const int adv = gfx.drawCodepoint(fontId, cursorX, y, cp, black);
     if (adv <= 0) {
       continue;
     }
-    if (maxX > 0 && cursorX + adv > maxX) {
+    cursorX += adv;
+    if (maxX > 0 && cursorX >= maxX) {
       break;
     }
-    cursorX += adv;
   }
   return cursorX - x;
 }
@@ -1178,14 +1270,14 @@ struct GsubView {
   const uint8_t* p;
   size_t n;
   bool u16(const size_t off, uint16_t& o) const {
-    if (off + 2 > n) {
+    if (off > n || n - off < 2) {
       return false;
     }
     o = static_cast<uint16_t>((p[off] << 8) | p[off + 1]);
     return true;
   }
   bool u32(const size_t off, uint32_t& o) const {
-    if (off + 4 > n) {
+    if (off > n || n - off < 4) {
       return false;
     }
     o = (static_cast<uint32_t>(p[off]) << 24) | (static_cast<uint32_t>(p[off + 1]) << 16) |
@@ -1370,11 +1462,108 @@ void parseLookup(const GsubView& g, const size_t lookOff, VertSet* set, VertPair
       if (!g.u16(sub, extFmt) || !g.u16(sub + 2, extType) || !g.u32(sub + 4, extOff)) {
         continue;
       }
-      if (extFmt == 1 && extType == 1) {
+      if (extFmt == 1 && extType == 1 && extOff <= g.n && sub <= g.n - extOff) {
         parseSingle(g, sub + extOff, set, pairs);
       }
     }
   }
+}
+
+int findVertInLangSys(const GsubView& g, const size_t lsOff, const uint16_t featOff, const uint16_t featCount) {
+  uint16_t reqIdx = 0;
+  uint16_t fCount = 0;
+  if (!g.u16(lsOff + 2, reqIdx) || !g.u16(lsOff + 4, fCount)) {
+    return -1;
+  }
+  int vrt2 = -1;
+  auto checkFeat = [&](const uint16_t fi) -> int {
+    if (fi >= featCount) {
+      return -1;
+    }
+    uint32_t tag = 0;
+    if (!g.u32(static_cast<size_t>(featOff) + 2 + static_cast<size_t>(fi) * 6, tag)) {
+      return -1;
+    }
+    if (tag == kTagVert) {
+      return static_cast<int>(fi);
+    }
+    if (tag == kTagVrt2 && vrt2 < 0) {
+      vrt2 = static_cast<int>(fi);
+    }
+    return -1;
+  };
+  if (reqIdx != 0xFFFFu) {
+    const int hit = checkFeat(reqIdx);
+    if (hit >= 0) {
+      return hit;
+    }
+  }
+  for (uint16_t i = 0; i < fCount; ++i) {
+    uint16_t fi = 0;
+    if (!g.u16(lsOff + 6 + static_cast<size_t>(i) * 2, fi)) {
+      break;
+    }
+    const int hit = checkFeat(fi);
+    if (hit >= 0) {
+      return hit;
+    }
+  }
+  return vrt2;
+}
+
+int findVertInScript(const GsubView& g, const size_t stOff, const uint16_t featOff, const uint16_t featCount) {
+  uint16_t defOff = 0;
+  uint16_t langCount = 0;
+  if (!g.u16(stOff, defOff) || !g.u16(stOff + 2, langCount)) {
+    return -1;
+  }
+  const uint32_t kTagJan = tag4('J', 'A', 'N', ' ');
+  for (uint16_t i = 0; i < langCount; ++i) {
+    const size_t rec = stOff + 4 + static_cast<size_t>(i) * 6;
+    uint32_t ltag = 0;
+    uint16_t lrel = 0;
+    if (!g.u32(rec, ltag) || !g.u16(rec + 4, lrel)) {
+      break;
+    }
+    if (ltag == kTagJan) {
+      const int hit = findVertInLangSys(g, stOff + lrel, featOff, featCount);
+      if (hit >= 0) {
+        return hit;
+      }
+      break;
+    }
+  }
+  if (defOff != 0) {
+    return findVertInLangSys(g, stOff + defOff, featOff, featCount);
+  }
+  return -1;
+}
+
+int findPreferredVertFeature(const GsubView& g, const uint16_t scriptOff, const uint16_t featOff,
+                             const uint16_t featCount) {
+  uint16_t scriptCount = 0;
+  if (!g.u16(scriptOff, scriptCount)) {
+    return -1;
+  }
+  const uint32_t preferred[3] = {tag4('h', 'a', 'n', 'i'), tag4('k', 'a', 'n', 'a'), tag4('D', 'F', 'L', 'T')};
+  for (uint32_t want : preferred) {
+    for (uint16_t si = 0; si < scriptCount; ++si) {
+      const size_t rec = static_cast<size_t>(scriptOff) + 2 + static_cast<size_t>(si) * 6;
+      uint32_t stag = 0;
+      uint16_t srel = 0;
+      if (!g.u32(rec, stag) || !g.u16(rec + 4, srel)) {
+        break;
+      }
+      if (stag == want) {
+        const int hit = findVertInScript(g, static_cast<size_t>(scriptOff) + srel, featOff, featCount);
+        if (hit >= 0) {
+          return hit;
+        }
+        break;
+      }
+    }
+  }
+  return -1;
 }
 
 VertSet* buildVert(const uint8_t* buf, const size_t len) {
@@ -1398,20 +1587,21 @@ VertSet* buildVert(const uint8_t* buf, const size_t len) {
     freeVert(set);
     return nullptr;
   }
-  (void)scriptOff;
-  int featIndex = -1;
-  for (uint16_t fi = 0; fi < featCount; ++fi) {
-    const size_t rec = static_cast<size_t>(featOff) + 2 + static_cast<size_t>(fi) * 6;
-    uint32_t tag = 0;
-    if (!g.u32(rec, tag)) {
-      break;
-    }
-    if (tag == kTagVert) {
-      featIndex = static_cast<int>(fi);
-      break;
-    }
-    if (tag == kTagVrt2 && featIndex < 0) {
-      featIndex = static_cast<int>(fi);
+  int featIndex = findPreferredVertFeature(g, scriptOff, featOff, featCount);
+  if (featIndex < 0) {
+    for (uint16_t fi = 0; fi < featCount; ++fi) {
+      const size_t rec = static_cast<size_t>(featOff) + 2 + static_cast<size_t>(fi) * 6;
+      uint32_t tag = 0;
+      if (!g.u32(rec, tag)) {
+        break;
+      }
+      if (tag == kTagVert) {
+        featIndex = static_cast<int>(fi);
+        break;
+      }
+      if (tag == kTagVrt2 && featIndex < 0) {
+        featIndex = static_cast<int>(fi);
+      }
     }
   }
   if (featIndex >= 0) {

@@ -1,6 +1,5 @@
 #include "SDCardManager.h"
 
-#include <HalTime.h>
 #include <Logging.h>
 
 #include <algorithm>
@@ -30,21 +29,15 @@ bool SDCardManager::begin() {
   if (!_dev->begin()) {
     LOG_ERR("SD", "SDMMC init failed");
     initialized = false;
-    cachedTotalBytes = 0;
-    cachedUsedBytesValid = false;
     return false;
   }
   if (!_vol.begin(_dev)) {
     LOG_ERR("SD", "SDMMC volume mount failed");
     initialized = false;
-    cachedTotalBytes = 0;
-    cachedUsedBytesValid = false;
     return false;
   }
   LOG_INF("SD", "SDMMC card mounted");
   initialized = true;
-  cachedTotalBytes = static_cast<uint64_t>(_vol.clusterCount()) * _vol.bytesPerCluster();
-  cachedUsedBytesValid = false;
   return true;
 }
 
@@ -149,29 +142,16 @@ bool SDCardManager::recoverCard(uint8_t* errorBefore) {
   return true;
 }
 
-uint64_t SDCardManager::sdUsedBytes() {
-  if (!initialized) return 0;
-  const uint32_t now = static_cast<uint32_t>(millis());
-  if (!cachedUsedBytesValid || (now - cachedUsedBytesAt) >= USED_BYTES_CACHE_TTL_MS) {
-    const int32_t freeClusters = _vol.freeClusterCount();
-    const uint64_t clusterCount = _vol.clusterCount();
-    if (freeClusters < 0) {
-      cachedUsedBytes = 0;
-    } else {
-      const uint64_t cappedFree = (static_cast<uint64_t>(freeClusters) > clusterCount)
-                                      ? clusterCount
-                                      : static_cast<uint64_t>(freeClusters);
-      cachedUsedBytes = (clusterCount - cappedFree) * _vol.bytesPerCluster();
-    }
-    cachedUsedBytesValid = true;
-    cachedUsedBytesAt = now;
-  }
-  return cachedUsedBytes;
-}
+bool SDCardManager::removeDir(const char* path) { return removeDirDepth(path, 0); }
 
-bool SDCardManager::removeDir(const char* path) {
+bool SDCardManager::removeDirDepth(const char* path, const int depth) {
+  if (!path || depth > kMaxRemoveDirDepth) {
+    LOG_ERR("SD", "removeDir depth limit exceeded: %s", path ? path : "");
+    return false;
+  }
   auto dir = _vol.open(path);
   if (!dir || !dir.isDirectory()) {
+    dir.close();
     return false;
   }
 
@@ -183,19 +163,24 @@ bool SDCardManager::removeDir(const char* path) {
       filePath += '/';
     }
     file.getName(name, sizeof(name));
+    const bool isDir = file.isDirectory();
+    file.close();
     filePath += name;
 
-    if (file.isDirectory()) {
-      if (!removeDir(filePath.c_str())) {
+    if (isDir) {
+      if (!removeDirDepth(filePath.c_str(), depth + 1)) {
+        dir.close();
         return false;
       }
     } else {
       if (!_vol.remove(filePath.c_str())) {
+        dir.close();
         return false;
       }
     }
     file = dir.openNextFile();
   }
 
+  dir.close();
   return _vol.rmdir(path);
 }

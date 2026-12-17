@@ -19,6 +19,7 @@ constexpr uint8_t kRegClkout = 0x0D;
 constexpr uint8_t kClkoutDisabled = 0x00;
 constexpr uint8_t kVlFlag = 0x80;  // seconds bit7: oscillator stopped / voltage low
 
+bool isValidBcd(const uint8_t v) { return (v & 0x0Fu) <= 9u && (v >> 4) <= 9u; }
 uint8_t bcdToDec(const uint8_t v) { return static_cast<uint8_t>((v >> 4) * 10u + (v & 0x0Fu)); }
 uint8_t decToBcd(const uint8_t v) { return static_cast<uint8_t>(((v / 10u) << 4) | (v % 10u)); }
 
@@ -30,8 +31,13 @@ bool readUtcTime(uint8_t& hour, uint8_t& minute) {
   if (raw[0] & kVlFlag) {
     return false;  // oscillator stopped -> time not trustworthy
   }
-  minute = bcdToDec(raw[1] & 0x7Fu);
-  hour = bcdToDec(raw[2] & 0x3Fu);
+  const uint8_t minBcd = raw[1] & 0x7Fu;
+  const uint8_t hourBcd = raw[2] & 0x3Fu;
+  if (!isValidBcd(minBcd) || !isValidBcd(hourBcd)) {
+    return false;
+  }
+  minute = bcdToDec(minBcd);
+  hour = bcdToDec(hourBcd);
   return hour <= 23 && minute <= 59;
 }
 
@@ -127,15 +133,19 @@ bool HalClock::setUtc(const uint16_t year, const uint8_t month, const uint8_t da
   if (!_available || hour > 23 || minute > 59 || second > 59 || month < 1 || month > 12 || day < 1 || day > 31) {
     return false;
   }
-  const uint16_t clampedYear = year >= 2020 ? year : 2026;
-  const uint8_t centuryBit = clampedYear < 2000 ? 0x80u : 0x00u;
+  uint16_t clampedYear = year;
+  if (clampedYear < 2020) {
+    clampedYear = 2020;
+  } else if (clampedYear > 2099) {
+    clampedYear = 2099;
+  }
   const uint8_t payload[7] = {
       decToBcd(second),  // bit7=0 clears VL flag
       decToBcd(minute),
       decToBcd(hour),
       decToBcd(day),
       0,  // weekday unused
-      static_cast<uint8_t>(decToBcd(month) | centuryBit),
+      decToBcd(month),
       decToBcd(static_cast<uint8_t>(clampedYear % 100)),
   };
   if (!x4ci2c::writeRegs(x4c::kAddrPcf8563, kRegTime, payload, sizeof(payload))) {

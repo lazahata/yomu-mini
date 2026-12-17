@@ -10,39 +10,10 @@
 
 namespace {
 
-bool endsWithI(const char* name, const char* ext) {
-  const size_t n = strlen(name);
-  const size_t e = strlen(ext);
-  if (n < e) {
-    return false;
-  }
-  for (size_t i = 0; i < e; ++i) {
-    char a = name[n - e + i];
-    if (a >= 'A' && a <= 'Z') {
-      a = static_cast<char>(a - 'A' + 'a');
-    }
-    if (a != ext[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool isPalmBook(const char* path) {
-  return path && (endsWithI(path, ".mobi") || endsWithI(path, ".azw3") || endsWithI(path, ".azw"));
-}
-
-uint32_t fileSizeOf(const char* path) {
-  HalFile f;
-  if (!path || !Storage.openFileForRead("TS", path, f)) {
-    return 0;
-  }
-  return static_cast<uint32_t>(f.fileSize());
-}
-
 bool copyBytes(HalFile& in, HalFile& out, uint32_t nbytes) {
   uint8_t buf[504];
   while (nbytes > 0) {
+    feedLoopWDT();
     const uint32_t chunk = nbytes > sizeof(buf) ? static_cast<uint32_t>(sizeof(buf)) : nbytes;
     const int got = in.read(buf, chunk);
     if (got != static_cast<int>(chunk) || out.write(buf, chunk) != chunk) {
@@ -378,10 +349,11 @@ void mergeTocImpl(const BookT& book, std::vector<MarkT>& chapterMarks) {
   if (book.tocCount() == 0) {
     return;
   }
-  if (chapterMarks.capacity() < book.tocCount()) {
-    chapterMarks.reserve(book.tocCount());
+  const size_t existing = chapterMarks.size();
+  if (chapterMarks.capacity() < existing + book.tocCount()) {
+    chapterMarks.reserve(existing + book.tocCount());
   }
-  std::vector<uint8_t> used(chapterMarks.size(), 0);
+  std::vector<uint8_t> used(existing, 0);
   for (uint16_t i = 0; i < book.tocCount(); ++i) {
     const auto& t = book.toc(i);
     if (t.title[0] == 0) {
@@ -389,7 +361,7 @@ void mergeTocImpl(const BookT& book, std::vector<MarkT>& chapterMarks) {
     }
     int found = -1;
     if (t.spine != 0xFFFFu) {
-      for (size_t k = 0; k < chapterMarks.size(); ++k) {
+      for (size_t k = 0; k < existing; ++k) {
         if (!used[k] && chapterMarks[k].spine == t.spine) {
           found = static_cast<int>(k);
           used[k] = 1;
@@ -509,6 +481,7 @@ bool TypesetBook::ingestSlice(const uint16_t maxSpines, ts::EpubBook::ProgressFn
     bookError = book.lastError();
     book.close();
   };
+  feedLoopWDT();
   if (epubFile) {
     ts::EpubBook epub;
     if (keepVertical) {
@@ -526,6 +499,7 @@ bool TypesetBook::ingestSlice(const uint16_t maxSpines, ts::EpubBook::ProgressFn
                    static_cast<uint16_t>(layoutOpt.height), picturePath, nextSpine, slice, append, atomBytes);
     take(mobi);
   }
+  feedLoopWDT();
   if (!reopenFaceFile() || !reopenFaceMaps()) {
     error = "font maps";
     return false;
@@ -757,14 +731,18 @@ bool TypesetBook::loadIndex() {
   nPages = static_cast<uint16_t>(count);
   originAtom = origin;
   indexedAtom = indexed;
-  nextSpine = next;
-  if (spines > 0) {
+  // Keep authoritative ingest progress from loadCursor() / open() rather than
+  // letting an older per-font TIDA header regress nextSpine or clear ingestDone.
+  if (next > nextSpine) {
+    nextSpine = next;
+  }
+  if (spineCount == 0 && spines > 0) {
     spineCount = spines;
   }
   originSpine = oSpine;
   frontPages = front;
   runMode = static_cast<uint16_t>(pad);
-  ingestDone = (flags & kFlagIngest) != 0;
+  ingestDone = ingestDone || ((flags & kFlagIngest) != 0);
   coversEnd = (flags & kFlagCovers) != 0;
   pendingPage = (flags & kFlagPending) != 0;
   frontFrozen = (flags & kFlagFrozen) != 0;
@@ -944,6 +922,7 @@ TypesetBook::IndexStep TypesetBook::indexMore(const uint16_t budget, const uint3
     }
     ++closed;
     yield();
+    feedLoopWDT();
   }
   park();
   if (!flushIndex()) {
@@ -955,6 +934,7 @@ TypesetBook::IndexStep TypesetBook::indexMore(const uint16_t budget, const uint3
 bool TypesetBook::indexUntil(const uint32_t target, ts::EpubBook::ProgressFn progress, void* progressCtx) {
   int idle = 0;
   while (!pageCovers(target) && !buildFinished() && idle < 4) {
+    feedLoopWDT();
     const uint16_t pages0 = nPages;
     const uint16_t spine0 = nextSpine;
     const uint32_t indexed0 = indexedAtom;
@@ -1098,6 +1078,7 @@ bool TypesetBook::prependOne() {
   coversEnd = oldCovers;
   pendingPage = oldPending;
   runMode = oldRun;
+  loadedPage = 0xFFFFFFFFu;
   if (originAtom <= 4) {
     frontPages = 0;
     frontFrozen = true;
@@ -1109,6 +1090,9 @@ bool TypesetBook::prependOne() {
     frontFrozen = true;
   }
   LOG_INF("TS", "Prepended %u pages, front=%u", static_cast<unsigned>(added), static_cast<unsigned>(frontPages));
+  if (originAtom <= 4 && ingestDone && coversEnd) {
+    return promoteIndex();
+  }
   return suspendIndex();
 }
 
@@ -1146,6 +1130,7 @@ bool TypesetBook::ensureGlobal(const uint32_t globalPage, ts::EpubBook::Progress
   }
   int guard = 0;
   while (globalPage < frontPages && originAtom > 4 && guard < 512) {
+    feedLoopWDT();
     const uint32_t before = originAtom;
     if (!prependOne()) {
       return false;
@@ -1158,6 +1143,7 @@ bool TypesetBook::ensureGlobal(const uint32_t globalPage, ts::EpubBook::Progress
   guard = 0;
   int idle = 0;
   while (globalPage >= static_cast<uint32_t>(frontPages) + nPages && !buildFinished() && idle < 4 && guard < 8000) {
+    feedLoopWDT();
     const uint16_t pages0 = nPages;
     const uint16_t spine0 = nextSpine;
     const IndexStep step = indexMore(8, 0);
@@ -1192,6 +1178,7 @@ bool TypesetBook::ensureChapter(const uint16_t chapterIndex, uint32_t& globalPag
   }
   int guard = 0;
   while (chapterMarks[chapterIndex].atomOff == 0xFFFFFFFFu && !ingestDone && guard < 512) {
+    feedLoopWDT();
     const uint16_t sp = chapterMarks[chapterIndex].spine;
     if (sp != 0xFFFFu && nextSpine > sp) {
       break;
@@ -1212,6 +1199,7 @@ bool TypesetBook::ensureChapter(const uint16_t chapterIndex, uint32_t& globalPag
   }
   guard = 0;
   while (atom < originAtom && originAtom > 4 && guard < 512) {
+    feedLoopWDT();
     const uint32_t before = originAtom;
     if (!prependOne()) {
       return false;

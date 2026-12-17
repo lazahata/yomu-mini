@@ -25,17 +25,22 @@ class HalTiltSensor {
   unsigned long _initMs = 0;
   unsigned long _lastTiltMs = 0;
   unsigned long _wakeMs = 0;
+  unsigned long _lastFailMs = 0;
+  uint8_t _consecutiveFailures = 0;
 
   static constexpr float RATE_THRESHOLD_DPS = 150.0f;
   static constexpr float NEUTRAL_RATE_DPS = 50.0f;
   static constexpr unsigned long COOLDOWN_MS = 1000;
   static constexpr unsigned long POLL_INTERVAL_MS = 50;
   static constexpr unsigned long WAKE_STABILIZE_MS = 300;
+  static constexpr unsigned long RETRY_BACKOFF_MS = 2000;
+  static constexpr uint8_t MAX_CONSECUTIVE_FAILURES = 5;
 
   mutable unsigned long _lastPollMs = 0;
 
   bool powerDown() const;
   bool readGyro(float& gx, float& gy, float& gz) const;
+  void recordFailure();
 
  public:
   void begin();
