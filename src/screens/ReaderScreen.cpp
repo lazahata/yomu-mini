@@ -1,6 +1,7 @@
 #include "screens/ReaderScreen.h"
 
 #include <Gfx.h>
+#include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <HalTime.h>
 #include <Logging.h>
@@ -120,6 +121,7 @@ void ReaderScreen::onEnter() {
   Screen::onEnter();
   pagesUntilFull = settings.refreshEveryNPages;
   lastOpenProgressMs = 0;
+  lastPaintMs = 0;
   painted = false;
   loadProgress();
   bool ok = false;
@@ -153,6 +155,7 @@ void ReaderScreen::onEnter() {
   settings.save();
   LOG_INF("RDR", "Open %s page %lu/%u '%s'", bookPath, static_cast<unsigned long>(page + 1), bookPageCount(),
           book->title());
+  power::resetIdle();
   requestUpdate();
 }
 
@@ -168,7 +171,10 @@ void ReaderScreen::onExit() {
   Screen::onExit();
 }
 
-void ReaderScreen::onResume() { pagesUntilFull = 1; }
+void ReaderScreen::onResume() {
+  pagesUntilFull = 1;
+  lastPaintMs = millis();
+}
 
 void ReaderScreen::loop() {
   if (!loaded) {
@@ -260,8 +266,12 @@ void ReaderScreen::loop() {
     LOG_DBG("RDR", "Page %lu/%u", static_cast<unsigned long>(page + 1), bookPageCount());
     saveProgress();
     requestUpdate();
-  } else if (painted && input.queuedPageDelta() == 0 && book) {
-    book->extendAhead(page, 5);
+  } else if (painted && input.queuedPageDelta() == 0 && !input.isAnyPressed() && book &&
+             millis() - lastPaintMs >= 1500) {
+    HalPowerManager::Lock powerLock;
+    const WdtPollHook prevHook = setWdtPollHook(&MappedInput::pollBusyTaps);
+    book->extendAhead(page, TypesetBook::kExtendAhead);
+    setWdtPollHook(prevHook);
   }
 }
 
@@ -384,9 +394,12 @@ void ReaderScreen::render() {
   const int queued = input.queuedPageDelta();
   if (queued >= 0 && queued <= 1) {
     if (book) {
+      const WdtPollHook prevHook = setWdtPollHook(&MappedInput::pollBusyTaps);
       book->prefetchForward(local);
+      setWdtPollHook(prevHook);
     }
   } else {
     LOG_DBG("RDR", "Skip prefetch (queued delta %d)", queued);
   }
+  lastPaintMs = millis();
 }

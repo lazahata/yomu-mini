@@ -41,8 +41,8 @@ void MappedInput::update() {
   backLatched = gpio.wasReleased(HalGPIO::BTN_BACK) || consumePendingCancelTaps() > 0;
 }
 
-// Catch release edges the main loop misses during a blocking refresh.
-bool MappedInput::busyWaitPoll(int8_t /*busyPin*/, uint8_t /*busyLevel*/) {
+// Catch release edges the main loop misses during blocking refresh or background work.
+bool MappedInput::pollBusyTaps() {
   ::gpio.update();
   power::pollForHold(::gpio);
   if (::gpio.wasReleased(HalGPIO::BTN_DOWN) || ::gpio.wasReleased(HalGPIO::BTN_RIGHT)) {
@@ -57,6 +57,12 @@ bool MappedInput::busyWaitPoll(int8_t /*busyPin*/, uint8_t /*busyLevel*/) {
   if (::gpio.wasReleased(HalGPIO::BTN_BACK)) {
     ++pendingCancelTaps;
   }
+  return pendingForwardTaps > 0 || pendingBackTaps > 0 || pendingConfirmTaps > 0 || pendingCancelTaps > 0 ||
+         ::gpio.isAnyPressed();
+}
+
+bool MappedInput::busyWaitPoll(int8_t /*busyPin*/, uint8_t /*busyLevel*/) {
+  (void)pollBusyTaps();
   return false;  // let the driver still run its normal fallback delay
 }
 

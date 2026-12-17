@@ -9,6 +9,7 @@ namespace power {
 void noteWakeHold();
 bool consumeWakeRelease(HalGPIO& gpio);
 void noteUserActivity(HalGPIO& gpio);
+void resetIdle();
 // Latch a long power hold sampled outside the main loop (blocking panel BUSY
 // wait). maybeSleep() consumes it so a hold that ends before the refresh
 // returns still powers the device off.

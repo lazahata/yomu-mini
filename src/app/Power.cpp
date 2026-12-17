@@ -134,6 +134,11 @@ void power::noteUserActivity(HalGPIO& gpio) {
   }
 }
 
+void power::resetIdle() {
+  lastActivity = millis();
+  powerManager.setPowerSaving(false);
+}
+
 void power::pollForHold(HalGPIO& gpio) {
   if (powerHoldAllowed() && isLongPowerHold(gpio)) {
     pendingPowerOff = true;

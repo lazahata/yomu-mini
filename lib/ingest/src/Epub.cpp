@@ -1014,6 +1014,7 @@ bool EpubBook::open(const char* epubPath, const char* atomPath, ProgressFn progr
       break;
     }
     report(i, nSpine);
+    feedLoopWDT();
     items[i].atomOff = writer.position();
     ctx.ch = 0;
     ctx.spine = i;
@@ -1033,6 +1034,9 @@ bool EpubBook::open(const char* epubPath, const char* atomPath, ProgressFn progr
       writer.write(a);
       items[i].done = 1;
       sliceEnd = static_cast<uint16_t>(i + 1);
+      if (!wholeBook && wdtPollTriggered()) {
+        break;
+      }
       continue;
     }
     if (items[i].kind != Spine::kHtml) {
@@ -1121,12 +1125,17 @@ bool EpubBook::open(const char* epubPath, const char* atomPath, ProgressFn progr
     }
     items[i].done = 1;
     sliceEnd = static_cast<uint16_t>(i + 1);
-    if (ctx.ch == 0) {
-      continue;
+    if (ctx.ch != 0) {
+      Atom gap{};
+      gap.kind = AtomKind::PageBreak;
+      writer.write(gap);
     }
-    Atom gap{};
-    gap.kind = AtomKind::PageBreak;
-    writer.write(gap);
+    // In a multi-spine slice, stop once enough atoms are written (~6+ pages)
+    // or queued user input asks to yield, so short cover/frontmatter spines
+    // batch into one ZIP open without over-ingesting huge chapters.
+    if (!wholeBook && (writer.position() >= atomStart + 12288u || wdtPollTriggered())) {
+      break;
+    }
   }
   if (!writer.ok()) {
     error = writer.diskFull() ? "disk full" : "atom write";

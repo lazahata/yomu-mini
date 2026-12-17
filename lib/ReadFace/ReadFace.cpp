@@ -890,6 +890,7 @@ void ReadFace::prewarm(const uint16_t* bodyIds, const uint16_t count, const bool
     }
   }
   for (uint16_t i = 0; i < n; ++i) {
+    feedLoopWDT();
     if (ruby && (!wantRuby || !facesReady || order[i] == 0xFFFF)) {
       continue;
     }

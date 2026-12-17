@@ -26,9 +26,31 @@ void delay(const uint32_t ms) {
 
 void delayMicroseconds(const uint32_t us) { esp_rom_delay_us(us); }
 
-void yield() { taskYIELD(); }
+void yield() {
+  feedLoopWDT();
+  taskYIELD();
+}
 
-void feedLoopWDT() { (void)esp_task_wdt_reset(); }
+namespace {
+WdtPollHook s_wdtPollHook = nullptr;
+bool s_wdtPollTriggered = false;
+}  // namespace
+
+WdtPollHook setWdtPollHook(const WdtPollHook hook) {
+  const WdtPollHook prev = s_wdtPollHook;
+  s_wdtPollHook = hook;
+  s_wdtPollTriggered = false;
+  return prev;
+}
+
+bool wdtPollTriggered() { return s_wdtPollTriggered; }
+
+void feedLoopWDT() {
+  (void)esp_task_wdt_reset();
+  if (s_wdtPollHook && s_wdtPollHook()) {
+    s_wdtPollTriggered = true;
+  }
+}
 
 uint32_t getCpuFrequencyMhz() {
   rtc_cpu_freq_config_t conf{};

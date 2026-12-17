@@ -62,6 +62,7 @@ int inflateToMemory(HalFile& file, uint32_t compSize, uint8_t* dest, size_t dest
   bool needMore = true;
 
   while (true) {
+    feedLoopWDT();
     if ((inAvail == 0 || needMore) && remaining > 0) {
       if (!refillInbuf(file, remaining, inbuf, sizeof(inbuf), inOff, inAvail)) {
         free(decomp);
@@ -114,6 +115,7 @@ int inflateToFile(HalFile& file, uint32_t compSize, uint8_t* window, HalFile& ou
   bool needMore = true;
 
   while (true) {
+    feedLoopWDT();
     if ((inAvail == 0 || needMore) && remaining > 0) {
       if (!refillInbuf(file, remaining, inbuf, sizeof(inbuf), inOff, inAvail)) {
         free(decomp);

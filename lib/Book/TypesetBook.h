@@ -38,6 +38,10 @@ class TypesetBook {
   bool openedPartial() const { return partialOpen; }
   uint32_t atomForPage(uint32_t globalPage) const;
   uint32_t globalForAtom(uint32_t atom) const;
+  // Pages kept indexed ahead of the current page so turning forward never
+  // stalls immediately after open or on a fresh page.
+  static constexpr uint16_t kExtendAhead = 3;
+
   // Lay out a few pages past `globalPage`, ingesting the next spine item when
   // the atom prefix runs out. One idle tick.
   bool extendAhead(uint32_t globalPage, uint16_t ahead);
@@ -143,7 +147,7 @@ class TypesetBook {
   bool loadIndex();
   bool beginRange(uint32_t origin, uint16_t spine);
   IndexStep indexMore(uint16_t budget, uint32_t stopAtom);
-  bool indexUntil(uint32_t target, ts::EpubBook::ProgressFn progress, void* progressCtx);
+  bool indexUntil(uint32_t target, ts::EpubBook::ProgressFn progress, void* progressCtx, uint16_t minAhead = 0);
   bool prependOne();
   bool suspendIndex();
   bool promoteIndex();

@@ -7,3 +7,7 @@ inline unsigned long micros() { return millis() * 1000ul; }
 inline void delay(uint32_t) {}
 inline void delayMicroseconds(uint32_t) {}
 inline void feedLoopWDT() {}
+
+using WdtPollHook = bool (*)();
+inline WdtPollHook setWdtPollHook(WdtPollHook) { return nullptr; }
+inline bool wdtPollTriggered() { return false; }

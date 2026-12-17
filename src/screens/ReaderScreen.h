@@ -20,6 +20,7 @@ class ReaderScreen final : public Screen {
   const char* openError = "out of memory";
 
   unsigned long lastOpenProgressMs = 0;
+  unsigned long lastPaintMs = 0;
 
   void loadProgress();
   void saveProgress() const;

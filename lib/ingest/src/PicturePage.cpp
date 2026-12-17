@@ -209,6 +209,9 @@ struct RowScaler {
   }
 
   bool feedSourceRow(const uint32_t srcY, const uint8_t* gray) {
+    if ((srcY & 0x1Fu) == 0) {
+      feedLoopWDT();
+    }
     while (nextDst < dstH && srcY >= static_cast<uint64_t>(nextDst + 1) * srcH / dstH) {
       if (!emitAveraged()) {
         return false;
@@ -346,6 +349,9 @@ size_t jpegInput(JDEC* jd, uint8_t* buf, const size_t len) {
 int jpegOutput(JDEC* jd, void* bitmap, JRECT* rect) {
   auto* dec = static_cast<JpegDec*>(jd->device);
   if (dec->oriSums && dec->oriCounts) {
+    if (rect->left == 0) {
+      feedLoopWDT();
+    }
     const auto* src = static_cast<const uint8_t*>(bitmap);
     const uint16_t rw = static_cast<uint16_t>(rect->right - rect->left + 1);
     for (uint16_t y = rect->top; y <= rect->bottom; ++y) {

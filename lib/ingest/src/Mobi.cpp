@@ -1741,6 +1741,7 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
   const uint16_t end = (maxSpines == 0xFFFF || static_cast<uint32_t>(begin) + maxSpines > nSpine)
                            ? nSpine
                            : static_cast<uint16_t>(begin + maxSpines);
+  const uint32_t sliceAtomStart = writer.position();
   sliceEnd = begin;
   uint16_t htmlOk = 0;
   const char* partErr = nullptr;
@@ -1852,6 +1853,9 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
     gap.kind = AtomKind::PageBreak;
     writer.write(gap);
     yield();
+    if (maxSpines != 0xFFFF && (writer.position() >= sliceAtomStart + 12288u || wdtPollTriggered())) {
+      break;
+    }
   }
   if (!writer.ok() || !ctx.ok) {
     error = partErr ? partErr : (writer.diskFull() ? "disk full" : "atom write");

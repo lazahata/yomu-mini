@@ -400,7 +400,7 @@ bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void
     rebuilt = true;
     const unsigned long tIngest = millis();
     if (sliced) {
-      if (!ingestSlice(1, progress, progressCtx)) {
+      if (!ingestSlice(4, progress, progressCtx)) {
         close();
         return false;
       }
@@ -451,7 +451,7 @@ bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void
       return false;
     }
   }
-  const bool covered = indexUntil(target, progress, progressCtx);
+  const bool covered = indexUntil(target, progress, progressCtx, kExtendAhead);
   if (!covered && nPages == 0) {
     close();
     return false;

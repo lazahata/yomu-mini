@@ -931,9 +931,21 @@ TypesetBook::IndexStep TypesetBook::indexMore(const uint16_t budget, const uint3
   return IndexStep::Ok;
 }
 
-bool TypesetBook::indexUntil(const uint32_t target, ts::EpubBook::ProgressFn progress, void* progressCtx) {
+bool TypesetBook::indexUntil(const uint32_t target, ts::EpubBook::ProgressFn progress, void* progressCtx,
+                             const uint16_t minAhead) {
+  auto ready = [&]() -> bool {
+    if (!pageCovers(target)) {
+      return false;
+    }
+    if (minAhead == 0) {
+      return true;
+    }
+    const uint32_t at = globalForAtom(target);
+    const uint32_t have = static_cast<uint32_t>(frontPages) + nPages;
+    return at >= frontPages && at + minAhead < have;
+  };
   int idle = 0;
-  while (!pageCovers(target) && !buildFinished() && idle < 4) {
+  while (!ready() && !buildFinished() && !(coversEnd && ingestDone) && idle < 4) {
     feedLoopWDT();
     const uint16_t pages0 = nPages;
     const uint16_t spine0 = nextSpine;
@@ -944,14 +956,22 @@ bool TypesetBook::indexUntil(const uint32_t target, ts::EpubBook::ProgressFn pro
         freezeFront();
       }
       suspendIndex();
+      if (pageCovers(target)) {
+        extendFailed = true;
+        return true;
+      }
       return false;
     }
     if (step == IndexStep::NeedAtoms) {
-      if (!ingestSlice(1, progress, progressCtx)) {
+      if (!ingestSlice(4, progress, progressCtx)) {
         if (!frontFrozen) {
           freezeFront();
         }
         suspendIndex();
+        if (pageCovers(target)) {
+          extendFailed = true;
+          return true;
+        }
         return false;
       }
     } else if (step == IndexStep::Done) {
@@ -1104,19 +1124,20 @@ bool TypesetBook::extendAhead(const uint32_t globalPage, const uint16_t ahead) {
   if (globalPage >= frontPages && globalPage + ahead < have) {
     return true;
   }
-  const uint16_t budget = ahead > 8 ? 8 : ahead;
-  const IndexStep step = indexMore(budget, 0);
+  const IndexStep step = indexMore(1, 0);
   if (step == IndexStep::Error) {
     extendFailed = true;
     LOG_ERR("TS", "Extend stopped: %s", error ? error : "");
     return false;
   }
   if (step == IndexStep::NeedAtoms) {
-    if (!ingestSlice(1, nullptr, nullptr)) {
+    if (!ingestSlice(4, nullptr, nullptr)) {
       extendFailed = true;
       LOG_ERR("TS", "Extend stopped: %s", error ? error : "");
       return false;
     }
+  } else if (buildFinished()) {
+    return true;
   }
   if (!frontFrozen) {
     freezeFront();

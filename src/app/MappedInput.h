@@ -13,9 +13,12 @@ class MappedInput {
   void update();
 
   bool wasReleased(Button button) const;
+  bool isAnyPressed() const { return gpio.isAnyPressed(); }
 
   // Call once from setup() after display.begin().
   static void installBusyWaitPoll();
+  // Poll GPIO during blocking background work; returns true if any button is pressed or queued.
+  static bool pollBusyTaps();
 
   void resetPendingPageTaps();
 

@@ -2,6 +2,7 @@
 
 #include "HtmlSax.h"
 
+#include <HalTime.h>
 #include <Utf8.h>
 
 #include <cstdio>
@@ -908,7 +909,11 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
     }
   };
 
+  uint32_t saxSteps = 0;
   while (!emitFailed && sax.next()) {
+    if ((++saxSteps & 0x7Fu) == 0) {
+      feedLoopWDT();
+    }
     if (sax.kind == HtmlSax::Kind::Text) {
       emitText2(sax.text, sax.ntext, sax.pos);
       continue;

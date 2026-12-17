@@ -22,6 +22,7 @@ class HalGPIO {
 
   void update();
   bool isPressed(uint8_t buttonIndex) const { return (_currentState & (1u << buttonIndex)) != 0; }
+  bool isAnyPressed() const { return _currentState != 0; }
   bool wasPressed(uint8_t buttonIndex) const { return (_pressedEvents & (1u << buttonIndex)) != 0; }
   bool wasAnyPressed() const { return _pressedEvents != 0; }
   bool wasReleased(uint8_t buttonIndex) const { return (_releasedEvents & (1u << buttonIndex)) != 0; }
