@@ -27,13 +27,11 @@ const char* error(const char* en) {
       {"write failed", writeFailed},
       {"could not open file", couldNotOpenFile},
       {"could not read file", couldNotReadFile},
-      {"read error", couldNotReadFile},
       {"not an ESP32 image", invalidFormat},
       {"unsupported book", invalidFormat},
       {"file too small", fileTooSmall},
       {"file too large", fileTooLarge},
       {"wrong device", wrongDevice},
-      {"SD card error", sdCardError},
   };
   for (const auto& e : kMap) {
     if (strcmp(en, e.key) == 0) {

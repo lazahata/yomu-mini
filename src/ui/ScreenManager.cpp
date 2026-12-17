@@ -176,7 +176,7 @@ bool ScreenManager::goToWifiFileTransfer() {
 
 void ScreenManager::showMessage(const char* text) {
   LOG_INF("SCR", "Message: %s", text ? text : "");
-  auto message = makeScreen<MessageScreen>(gfx, input, "message", text, Storage.ready());
+  auto message = makeScreen<MessageScreen>(gfx, input, "message", text);
   if (message) {
     replace(std::move(message));
   }

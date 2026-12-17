@@ -27,7 +27,7 @@
 #include <stdlib.h>
 #include <math.h>
 
-#include "../miniz/miniz.h" /* FreeInkBook: vendored miniz, not ESP-IDF ROM miniz */
+#include "miniz.h" /* vendored lib/Miniz, not ESP-IDF ROM miniz */
 #include "pngle.h"
 
 #ifndef MIN

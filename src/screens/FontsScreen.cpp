@@ -1,6 +1,5 @@
 #include "screens/FontsScreen.h"
 
-#include <EpdFontFamily.h>
 #include <Gfx.h>
 #include <HalStorage.h>
 #include <Logging.h>
@@ -161,22 +160,11 @@ void FontsScreen::render() {
     row[utf8SafeTruncateBuffer(row, static_cast<int>(strlen(row)))] = '\0';
   };
   if (cjk.loaded()) {
-    const EpdFontFamily* ui = gfx.font(FONT_UI);
     uint16_t ids[192];
     uint16_t n = 0;
     for (int i = window; i < last; ++i) {
       fillRow(i);
-      const unsigned char* p = reinterpret_cast<const unsigned char*>(row);
-      uint32_t cp = 0;
-      while ((cp = utf8NextCodepoint(&p)) && n < 192) {
-        if (ui && ui->hasCodepoint(cp)) {
-          continue;
-        }
-        const uint16_t id = cjk.glyphId(cp);
-        if (id != 0xFFFF) {
-          ids[n++] = id;
-        }
-      }
+      ui::collectCjkGlyphs(gfx, cjk, row, ids, n, 192);
     }
     cjk.prewarm(ids, n, false);
   }

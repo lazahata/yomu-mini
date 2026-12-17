@@ -1,7 +1,5 @@
 #include "FaceCss.h"
 
-#include "Atom.h"
-
 #include <cstdlib>
 #include <cstring>
 
@@ -366,8 +364,6 @@ static void addFaceSelector(const char* s, size_t n, const FacePaint& paint, Fac
       rule.tag[i] = c;
     }
     memcpy(rule.cls, dot + 1, clsN);
-  } else if (s[0] == '.') {
-    return;
   } else if (n >= sizeof(rule.tag)) {
     return;
   } else {

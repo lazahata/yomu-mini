@@ -52,8 +52,6 @@ class HalStorage {
   bool openFileForWrite(const char* module, const char* path, HalFile& file);
   bool exists(const char* path);
   bool remove(const char* path);
-  bool removePrefix(const char* dir, const char* prefix);
-  bool ensureDirectoryExists(const char* path);
   bool recoverCard(uint8_t* errorBefore);
   bool freeBytes(uint64_t* out);
 };

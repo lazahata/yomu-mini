@@ -1,8 +1,8 @@
 #include "Epub.h"
 
-#include "FaceCss.h"
+#include "AtomFile.h"
 #include "HtmlSax.h"
-#include "ts_picture.h"
+#include "PicturePage.h"
 
 #include <HalTime.h>
 #include <Logging.h>
@@ -1115,9 +1115,6 @@ bool EpubBook::open(const char* epubPath, const char* atomPath, ProgressFn progr
     if (ir.title[0] && items[i].title[0] == 0) {
       snprintf(items[i].title, sizeof(items[i].title), "%s", ir.title);
     }
-    items[i].compact = ir.compactColumns ? 1 : 0;
-    items[i].hasMode = (sniffed || ir.hasMode) ? 1 : 0;
-    items[i].mode = chapterMode;
     items[i].chCount = ctx.ch;
     if (!writer.ok()) {
       break;
@@ -1198,7 +1195,6 @@ void EpubBook::close() {
   ncxHref[0] = 0;
   navHref[0] = 0;
   bookTitle[0] = 0;
-  bookAuthor[0] = 0;
 }
 
 bool EpubBook::parseContainer(char* opfName, const size_t cap) {
@@ -1279,8 +1275,6 @@ bool EpubBook::parseOpf(bool (*rewind)(void*, HtmlSax*), void* ctx, const char* 
       if (sax.kind == HtmlSax::Kind::Start) {
         if (strcmp(sax.name, "title") == 0) {
           snprintf(taking, sizeof(taking), "title");
-        } else if (strcmp(sax.name, "creator") == 0) {
-          snprintf(taking, sizeof(taking), "creator");
         } else {
           taking[0] = 0;
         }
@@ -1347,8 +1341,6 @@ bool EpubBook::parseOpf(bool (*rewind)(void*, HtmlSax*), void* ctx, const char* 
     } else if (sax.kind == HtmlSax::Kind::Text) {
       if (strcmp(taking, "title") == 0 && bookTitle[0] == 0) {
         snprintf(bookTitle, sizeof(bookTitle), "%s", sax.text);
-      } else if (strcmp(taking, "creator") == 0 && bookAuthor[0] == 0) {
-        snprintf(bookAuthor, sizeof(bookAuthor), "%s", sax.text);
       }
     }
   }
@@ -1497,7 +1489,7 @@ bool EpubBook::parseOpf(bool (*rewind)(void*, HtmlSax*), void* ctx, const char* 
   return true;
 }
 
-void EpubBook::addToc(const char* title, const char* href, const uint8_t depth) {
+void EpubBook::addToc(const char* title, const char* href) {
   if (!href || href[0] == 0 || nToc >= kMaxSpine) {
     return;
   }
@@ -1527,7 +1519,6 @@ void EpubBook::addToc(const char* title, const char* href, const uint8_t depth) 
     }
   }
   stripHash(e.href);
-  e.depth = depth;
   if (title && title[0]) {
     snprintf(e.title, sizeof(e.title), "%s", title);
     e.title[utf8SafeTruncateBuffer(e.title, static_cast<int>(strlen(e.title)))] = '\0';
@@ -1549,13 +1540,9 @@ bool EpubBook::parseNcx(HtmlSax& sax) {
   bool pendingSpace = false;
   bool inLabel = false;
   bool takeText = false;
-  int pointDepth = 0;
   while (sax.next()) {
     if (sax.kind == HtmlSax::Kind::Start || sax.kind == HtmlSax::Kind::Empty) {
       if (strcmp(sax.name, "navpoint") == 0) {
-        if (pointDepth < 30) {
-          ++pointDepth;
-        }
         label[0] = 0;
         pendingSpace = false;
         inLabel = false;
@@ -1567,15 +1554,10 @@ bool EpubBook::parseNcx(HtmlSax& sax) {
       } else if (strcmp(sax.name, "content") == 0) {
         char src[96]{};
         sax.attr("src", src, sizeof(src));
-        const uint8_t depth = pointDepth > 0 ? static_cast<uint8_t>(pointDepth - 1) : 0;
-        addToc(label, src, depth);
+        addToc(label, src);
       }
     } else if (sax.kind == HtmlSax::Kind::End) {
-      if (strcmp(sax.name, "navpoint") == 0) {
-        if (pointDepth > 0) {
-          --pointDepth;
-        }
-      } else if (strcmp(sax.name, "navlabel") == 0) {
+      if (strcmp(sax.name, "navlabel") == 0) {
         inLabel = false;
         takeText = false;
       } else if (strcmp(sax.name, "text") == 0) {
@@ -1594,18 +1576,10 @@ bool EpubBook::parseNavDoc(HtmlSax& sax) {
   char label[80]{};
   bool pendingSpace = false;
   bool takeLink = false;
-  int listDepth = 0;
   while (sax.next()) {
     if (sax.kind == HtmlSax::Kind::Start || sax.kind == HtmlSax::Kind::Empty) {
       if (strcmp(sax.name, "nav") == 0) {
         inToc = sax.attrContains("type", "toc") || sax.hasClass("toc");
-        if (inToc) {
-          listDepth = 0;
-        }
-      } else if (inToc && (strcmp(sax.name, "ol") == 0 || strcmp(sax.name, "ul") == 0)) {
-        if (listDepth < 30) {
-          ++listDepth;
-        }
       } else if (inToc && strcmp(sax.name, "a") == 0) {
         pendingHref[0] = 0;
         label[0] = 0;
@@ -1614,22 +1588,15 @@ bool EpubBook::parseNavDoc(HtmlSax& sax) {
         takeLink = pendingHref[0] != 0;
       }
     } else if (sax.kind == HtmlSax::Kind::End) {
-      if (strcmp(sax.name, "ol") == 0 || strcmp(sax.name, "ul") == 0) {
-        if (listDepth > 0) {
-          --listDepth;
-        }
-      }
       if (strcmp(sax.name, "nav") == 0) {
         inToc = false;
-        listDepth = 0;
         takeLink = false;
         pendingHref[0] = 0;
         label[0] = 0;
         pendingSpace = false;
       } else if (strcmp(sax.name, "a") == 0) {
         if (takeLink && pendingHref[0]) {
-          const uint8_t depth = listDepth > 0 ? static_cast<uint8_t>(listDepth - 1) : 0;
-          addToc(label, pendingHref, depth);
+          addToc(label, pendingHref);
         }
         takeLink = false;
         pendingHref[0] = 0;
@@ -1778,15 +1745,7 @@ void EpubBook::bindTocToSpine() {
     return;
   }
   for (uint16_t t = 0; t < nToc; ++t) {
-    char frag[40]{};
-    if (tocs[t].fragment[0]) {
-      snprintf(frag, sizeof(frag), "%s", tocs[t].fragment);
-    } else if (const char* hash = strchr(tocs[t].href, '#')) {
-      if (hash[1]) {
-        snprintf(frag, sizeof(frag), "%s", hash + 1);
-        percentDecodeInPlace(frag);
-      }
-    }
+    const char* frag = tocs[t].fragment;
     for (uint16_t i = 0; i < nSpine; ++i) {
       if (!hrefMatch(spineName(i), tocs[t].href)) {
         continue;

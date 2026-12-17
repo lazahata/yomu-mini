@@ -1,6 +1,5 @@
 #include "screens/ChapterSelectionScreen.h"
 
-#include <EpdFontFamily.h>
 #include <Gfx.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -119,22 +118,11 @@ void ChapterSelectionScreen::render() {
     label[utf8SafeTruncateBuffer(label, static_cast<int>(strlen(label)))] = '\0';
   };
   if (face && face->loaded()) {
-    const EpdFontFamily* ui = gfx.font(FONT_UI);
     uint16_t ids[192];
     uint16_t n = 0;
     for (int i = window; i < last; ++i) {
       fillLabel(i);
-      const unsigned char* p = reinterpret_cast<const unsigned char*>(label);
-      uint32_t cp = 0;
-      while ((cp = utf8NextCodepoint(&p)) && n < 192) {
-        if (ui && ui->hasCodepoint(cp)) {
-          continue;
-        }
-        const uint16_t id = face->glyphId(cp);
-        if (id != 0xFFFF) {
-          ids[n++] = id;
-        }
-      }
+      ui::collectCjkGlyphs(gfx, *face, label, ids, n, 192);
     }
     face->prewarm(ids, n, false);
   }

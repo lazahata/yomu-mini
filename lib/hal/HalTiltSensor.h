@@ -2,10 +2,6 @@
 
 #include <cstdint>
 
-namespace PanelOrientation {
-enum Value : uint8_t { PORTRAIT = 0, LANDSCAPE_CW = 1, INVERTED = 2, LANDSCAPE_CCW = 3 };
-}
-
 namespace TiltPageTurn {
 enum Value : uint8_t { TILT_OFF = 0, TILT_NORMAL = 1, TILT_INVERTED = 2 };
 }
@@ -38,18 +34,18 @@ class HalTiltSensor {
 
   mutable unsigned long _lastPollMs = 0;
 
+  bool wake();
   bool powerDown() const;
   bool readGyro(float& gx, float& gy, float& gz) const;
   void recordFailure();
 
  public:
   void begin();
-  bool wake();
   bool deepSleep();
 
   bool isAvailable() const { return _available; }
 
-  void update(uint8_t mode, uint8_t orientation, bool inReader);
+  void update(uint8_t mode, bool inReader);
 
   bool wasTiltedForward();
   bool wasTiltedBack();

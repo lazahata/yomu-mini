@@ -1,7 +1,6 @@
 #include "network/FileTransferServer.h"
 
 #include <HalClock.h>
-#include <HalGPIO.h>
 #include <HalStorage.h>
 #include <HalTime.h>
 #include <Logging.h>
@@ -134,14 +133,11 @@ bool FileTransferServer::begin() {
                                             "X-Upload-Total", "X-Chunk-Crc",   "X-Upload-Crc"};
   server->collectHeaders(kCollectedHeaders, sizeof(kCollectedHeaders) / sizeof(kCollectedHeaders[0]));
 
-  if (!installUploadHandler()) {
-    return false;
-  }
+  installUploadHandler();
 
   server->on("/", HttpMethod::Get, [this]() { handleRoot(); });
   server->on("/api/status", HttpMethod::Get, [this]() { handleStatus(); });
   server->on("/api/time", HttpMethod::Post, [this]() { handleTime(); });
-  server->on("/api/timezone", HttpMethod::Post, [this]() { handleTimezone(); });
   server->on("/api/files", HttpMethod::Get, [this]() { handleFileList(); });
   server->on("/api/fonts", HttpMethod::Get, [this]() { handleFonts(); });
   server->on("/api/fonts/select", HttpMethod::Post, [this]() { handleFontSelect(); });
@@ -159,7 +155,6 @@ bool FileTransferServer::begin() {
     server.reset();
     return false;
   }
-  running = true;
 
   // 4 KB persistent upload write-coalescing buffer; freed in stop().
   upload.writeBuffer = makeUniqueNoThrow<uint8_t[]>(UploadState::kWriteBufferSize);
@@ -200,7 +195,6 @@ void FileTransferServer::stop() {
     server->stop();
     server.reset();
   }
-  running = false;
   LOG_INF("XFER", "Server stopped");
 }
 
@@ -350,27 +344,6 @@ void FileTransferServer::handleTime() {
            (hasTime ? rtcSet : halClock.isAvailable()) ? "true" : "false",
            static_cast<unsigned>(settings.clockUtcOffsetQ));
   server->send(200, "application/json", json);
-}
-
-void FileTransferServer::handleTimezone() {
-  if (!isSameOrigin()) {
-    server->send(403, "text/plain", "Forbidden");
-    return;
-  }
-  if (!server->hasArg("offsetQ")) {
-    server->send(400, "text/plain", "Missing offsetQ");
-    return;
-  }
-  int q = 0;
-  if (!parseIntRange(server->arg("offsetQ").c_str(), 0, Settings::kUtcOffsetMax, q)) {
-    server->send(400, "text/plain", "offsetQ must be 0–104 (UTC−12 to UTC+14, 15 min steps)");
-    return;
-  }
-  settings.clockUtcOffsetQ = static_cast<uint8_t>(q);
-  settings.clockHasBeenSynced = Settings::kClockTzManual;
-  settings.save();
-  LOG_INF("XFER", "Timezone set to q=%d", q);
-  server->send(200, "text/plain", "OK");
 }
 
 void FileTransferServer::handleFileList() const {

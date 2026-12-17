@@ -15,7 +15,7 @@ description: "Layering and abstraction discipline for the firmware. Use when tou
 - **Display:** draw through `Gfx`. Refresh modes go through `HalDisplay`.
   `EInkDisplay` stays inside `lib/hal` and `lib/EInkDisplay`.
 - **Input in screens:** `MappedInput::Button` (`Back`, `Confirm`, `Left`,
-  `Right`, `Up`, `Down`, `Power`, `PageBack`, `PageForward`). The power-button
+  `Right`, `Up`, `Down`). The power-button
   sleep path in `app/Power` and the recovery chord in `main` use `HalGPIO`
   because they are the physical button, not a remapped reading action.
 - **Rendering:** `Gfx` and `gfx.width()` / `gfx.height()`. UI text uses

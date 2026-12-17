@@ -3,7 +3,6 @@
 #include <HalStorage.h>
 
 #include <cstdint>
-#include <cstring>
 
 namespace ttc {
 

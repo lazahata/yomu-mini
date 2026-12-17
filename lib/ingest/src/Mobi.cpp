@@ -1,11 +1,11 @@
 #include "Mobi.h"
 
-#include "FaceCss.h"
-#include "HtmlSax.h"
-#include "ts_picture.h"
+#include "AtomFile.h"
+#include "PicturePage.h"
 
 #include <HalTime.h>
 #include <Logging.h>
+#include <Utf8.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -233,8 +233,6 @@ void parseExth(const uint8_t* rec, uint32_t recN, uint32_t exthAt, Head& h) {
     const uint32_t dn = recLen - 8u;
     if (tag == 99 && h.title[0] == 0) {
       exthText(data, dn, h.title, sizeof h.title);
-    } else if (tag == 121 && dn >= 4) {
-      // The boundary record is read by exthBoundary.
     } else if (tag == 122) {
       char tmp[8];
       exthText(data, dn, tmp, sizeof tmp);
@@ -531,8 +529,6 @@ struct Huff {
     if (depth > kMaxHuffDepth || nphrase == 0) {
       return false;
     }
-    uint8_t padded[8];
-    memset(padded, 0, sizeof padded);
     auto be64 = [&](uint32_t pos) -> uint64_t {
       uint8_t b[8];
       for (int i = 0; i < 8; ++i) {
@@ -545,7 +541,6 @@ struct Huff {
       }
       return v;
     };
-    (void)padded;
     int64_t bits = static_cast<int64_t>(n) * 8;
     uint32_t pos = 0;
     uint64_t x = be64(0);
@@ -610,24 +605,12 @@ const uint16_t kCp1252[32] = {
 };
 
 bool writeCp(HalFile& out, uint32_t cp) {
-  uint8_t b[4];
-  int n = 0;
-  if (cp < 0x80) {
-    b[0] = static_cast<uint8_t>(cp);
-    n = 1;
-  } else if (cp < 0x800) {
-    b[0] = static_cast<uint8_t>(0xC0 | (cp >> 6));
-    b[1] = static_cast<uint8_t>(0x80 | (cp & 0x3F));
-    n = 2;
-  } else if (cp < 0x10000) {
-    b[0] = static_cast<uint8_t>(0xE0 | (cp >> 12));
-    b[1] = static_cast<uint8_t>(0x80 | ((cp >> 6) & 0x3F));
-    b[2] = static_cast<uint8_t>(0x80 | (cp & 0x3F));
-    n = 3;
-  } else {
+  if (cp >= 0x10000) {
     return true;
   }
-  return out.write(b, static_cast<size_t>(n)) == static_cast<size_t>(n);
+  char b[4];
+  const size_t n = utf8EncodeCodepoint(cp, b);
+  return out.write(b, n) == n;
 }
 
 bool writeDecoded(HalFile& out, const uint8_t* s, uint32_t n, bool utf8) {
@@ -650,11 +633,9 @@ bool writeDecoded(HalFile& out, const uint8_t* s, uint32_t n, bool utf8) {
 struct IdxEnt {
   char label[48];
   uint32_t t1;
-  uint32_t t3;
   uint32_t t6a;
   uint32_t t6b;
   uint8_t has1;
-  uint8_t has3;
   uint8_t has6;
 };
 
@@ -814,9 +795,6 @@ bool loadIndex(HalFile& src, const RecTable& recs, uint32_t idx, IdxEnt* ents, u
         if (tags[t].id == 1 && got >= 1) {
           ent.t1 = vals[0];
           ent.has1 = 1;
-        } else if (tags[t].id == 3 && got >= 1) {
-          ent.t3 = vals[0];
-          ent.has3 = 1;
         } else if (tags[t].id == 6 && got >= 2) {
           ent.t6a = vals[0];
           ent.t6b = vals[1];
@@ -845,8 +823,6 @@ struct Frag {
 };
 
 struct Plan {
-  uint32_t srcSize = 0;
-  uint32_t rawSize = 0;
   uint32_t image = kNotSet;
   uint16_t npart = 0;
   uint16_t nfrag = 0;
@@ -1527,7 +1503,6 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
       error = "mobi";
       return false;
     }
-    plan.rawSize = ru32(b4);
     if (pf.read(b4, 4) != 4) {
       error = "mobi";
       return false;
@@ -1645,7 +1620,6 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
         ++fragFill;
       }
     }
-    plan.srcSize = srcSize;
   }
 
   if (plan.title[0]) {

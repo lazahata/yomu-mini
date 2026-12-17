@@ -3,7 +3,15 @@
 #include <HalTime.h>
 #include <Logging.h>
 #include <esp_heap_caps.h>
-#include <puff.h>
+
+#define MINIZ_NO_STDIO
+#define MINIZ_NO_TIME
+#define MINIZ_NO_ARCHIVE_APIS
+#define MINIZ_NO_ARCHIVE_WRITING_APIS
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#define MINIZ_NO_DEFLATE_APIS
+#define MINIZ_NO_ZLIB_APIS
+#include <miniz.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -15,23 +23,139 @@ namespace {
 uint16_t u16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | (p[1] << 8)); }
 uint32_t u32(const uint8_t* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | (static_cast<uint32_t>(p[3]) << 24); }
 
-struct ZipIn {
-  HalFile* file;
-  uint32_t remaining;
-};
-
-int zipRefill(unsigned char* buf, unsigned long cap, void* user) {
-  auto* in = static_cast<ZipIn*>(user);
-  if (in->remaining == 0) {
-    return 0;
+bool refillInbuf(HalFile& file, uint32_t& remaining, uint8_t* inbuf, size_t cap, size_t& inOff, size_t& inAvail) {
+  if (remaining == 0) {
+    return true;
   }
-  const unsigned long n = cap < in->remaining ? cap : in->remaining;
-  const int got = in->file->read(buf, n);
+  if (inOff > 0 && inAvail > 0) {
+    memmove(inbuf, inbuf + inOff, inAvail);
+  }
+  inOff = 0;
+  const size_t space = cap - inAvail;
+  if (space == 0) {
+    return true;
+  }
+  const size_t want = space < remaining ? space : remaining;
+  const int got = file.read(inbuf + inAvail, want);
   if (got <= 0) {
-    return -1;
+    return false;
   }
-  in->remaining -= static_cast<uint32_t>(got);
-  return got;
+  inAvail += static_cast<size_t>(got);
+  remaining -= static_cast<uint32_t>(got);
+  return true;
+}
+
+int inflateToMemory(HalFile& file, uint32_t compSize, uint8_t* dest, size_t destCap, size_t* outLen) {
+  // ~11 KB decompressor state; heap-allocated to keep the 24 KB task stack lean.
+  auto* decomp = static_cast<tinfl_decompressor*>(malloc(sizeof(tinfl_decompressor)));
+  if (!decomp) {
+    LOG_ERR("ZIP", "tinfl oom (%zu B)", sizeof(tinfl_decompressor));
+    return -10;
+  }
+  tinfl_init(decomp);
+
+  uint8_t inbuf[512];
+  size_t inOff = 0;
+  size_t inAvail = 0;
+  uint32_t remaining = compSize;
+  size_t outPos = 0;
+  bool needMore = true;
+
+  while (true) {
+    if ((inAvail == 0 || needMore) && remaining > 0) {
+      if (!refillInbuf(file, remaining, inbuf, sizeof(inbuf), inOff, inAvail)) {
+        free(decomp);
+        return -11;
+      }
+      needMore = false;
+    }
+    size_t inBytes = inAvail;
+    size_t outBytes = destCap - outPos;
+    const mz_uint32 flags =
+        TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF | (remaining > 0 ? TINFL_FLAG_HAS_MORE_INPUT : 0u);
+    const tinfl_status st = tinfl_decompress(decomp, inbuf + inOff, &inBytes, dest, dest + outPos, &outBytes, flags);
+    inOff += inBytes;
+    inAvail -= inBytes;
+    outPos += outBytes;
+
+    if (st == TINFL_STATUS_DONE) {
+      *outLen = outPos;
+      free(decomp);
+      return 0;
+    }
+    if (st == TINFL_STATUS_NEEDS_MORE_INPUT) {
+      if (remaining == 0 && inBytes == 0 && outBytes == 0) {
+        free(decomp);
+        return static_cast<int>(st);
+      }
+      needMore = true;
+      continue;
+    }
+    free(decomp);
+    return static_cast<int>(st);
+  }
+}
+
+int inflateToFile(HalFile& file, uint32_t compSize, uint8_t* window, HalFile& out, size_t* produced) {
+  // ~11 KB decompressor state; heap-allocated to keep the 24 KB task stack lean.
+  auto* decomp = static_cast<tinfl_decompressor*>(malloc(sizeof(tinfl_decompressor)));
+  if (!decomp) {
+    LOG_ERR("ZIP", "tinfl oom (%zu B)", sizeof(tinfl_decompressor));
+    return -10;
+  }
+  tinfl_init(decomp);
+
+  uint8_t inbuf[512];
+  size_t inOff = 0;
+  size_t inAvail = 0;
+  uint32_t remaining = compSize;
+  size_t outPos = 0;
+  size_t total = 0;
+  bool needMore = true;
+
+  while (true) {
+    if ((inAvail == 0 || needMore) && remaining > 0) {
+      if (!refillInbuf(file, remaining, inbuf, sizeof(inbuf), inOff, inAvail)) {
+        free(decomp);
+        return -11;
+      }
+      needMore = false;
+    }
+    size_t inBytes = inAvail;
+    size_t outBytes = TINFL_LZ_DICT_SIZE - outPos;
+    const mz_uint32 flags = remaining > 0 ? TINFL_FLAG_HAS_MORE_INPUT : 0u;
+    const tinfl_status st = tinfl_decompress(decomp, inbuf + inOff, &inBytes, window, window + outPos, &outBytes, flags);
+    inOff += inBytes;
+    inAvail -= inBytes;
+
+    if (outBytes > 0) {
+      if (out.write(window + outPos, outBytes) != outBytes) {
+        free(decomp);
+        return -12;
+      }
+      total += outBytes;
+      outPos = (outPos + outBytes) & (TINFL_LZ_DICT_SIZE - 1);
+    }
+
+    if (st == TINFL_STATUS_DONE) {
+      *produced = total;
+      free(decomp);
+      return 0;
+    }
+    if (st == TINFL_STATUS_NEEDS_MORE_INPUT) {
+      if (remaining == 0 && inBytes == 0 && outBytes == 0) {
+        free(decomp);
+        return static_cast<int>(st);
+      }
+      needMore = true;
+      continue;
+    }
+    if (st == TINFL_STATUS_HAS_MORE_OUTPUT) {
+      continue;
+    }
+    free(decomp);
+    return static_cast<int>(st);
+  }
 }
 
 struct CentralRec {
@@ -395,12 +519,10 @@ uint8_t* ZipArchive::extract(const Entry& e, size_t* outLen) {
     free(dest);
     return nullptr;
   }
-  unsigned long destlen = need;
-  unsigned char inbuf[512];
-  ZipIn zin{&file, e.compSize};
-  const int st = puff_stream(dest, &destlen, zipRefill, &zin, inbuf, sizeof(inbuf));
+  size_t destlen = 0;
+  const int st = inflateToMemory(file, e.compSize, dest, need, &destlen);
   if (st != 0) {
-    LOG_ERR("ZIP", "puff %s st=%d", e.name, st);
+    LOG_ERR("ZIP", "inflate %s st=%d", e.name, st);
     free(dest);
     error = "inflate";
     return nullptr;
@@ -448,25 +570,19 @@ bool ZipArchive::extractToFile(const Entry& e, const char* destPath) {
     error = "zip method";
     return false;
   }
-  unsigned char* window = static_cast<unsigned char*>(malloc(32768));
+  uint8_t* window = static_cast<uint8_t*>(malloc(TINFL_LZ_DICT_SIZE));
   if (!window) {
     LOG_ERR("ZIP", "window oom %s block=%u", e.name ? e.name : "?",
             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
     error = "window oom";
     return false;
   }
-  unsigned char inbuf[512];
-  ZipIn zin{&file, e.compSize};
-  auto flush = [](const unsigned char* p, unsigned long n, void* user) -> int {
-    auto* f = static_cast<HalFile*>(user);
-    return f->write(p, n) == n ? 0 : 1;
-  };
-  unsigned long produced = 0;
+  size_t produced = 0;
   const unsigned long t0 = millis();
-  const int st = puff_stream_out(zipRefill, &zin, inbuf, sizeof(inbuf), window, 32768, flush, &out, &produced);
+  const int st = inflateToFile(file, e.compSize, window, out, &produced);
   free(window);
   if (st != 0) {
-    LOG_ERR("ZIP", "puff-out %s st=%d", e.name, st);
+    LOG_ERR("ZIP", "inflate-out %s st=%d", e.name, st);
     error = "inflate";
     return false;
   }

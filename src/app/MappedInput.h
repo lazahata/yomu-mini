@@ -6,19 +6,13 @@
 
 class MappedInput {
  public:
-  // PageBack/PageForward are the side keys (left = back, right = forward).
-  enum class Button : uint8_t { Back, Confirm, Left, Right, Up, Down, Power, PageBack, PageForward };
+  enum class Button : uint8_t { Back, Confirm, Left, Right, Up, Down };
 
   explicit MappedInput(HalGPIO& gpio) : gpio(gpio) {}
 
   void update();
 
-  bool wasPressed(Button button) const;
   bool wasReleased(Button button) const;
-  bool isPressed(Button button) const;
-  bool wasAnyPressed() const { return gpio.wasAnyPressed(); }
-  bool wasAnyReleased() const { return gpio.wasAnyReleased(); }
-  unsigned long powerHeldMs() const { return gpio.getPowerButtonHeldTime(); }
 
   // Call once from setup() after display.begin().
   static void installBusyWaitPoll();
@@ -32,7 +26,7 @@ class MappedInput {
   // Net list/page delta from this frame's release edges plus taps drained during a blocking refresh.
   int consumeNavigationDelta();
   // Reader paging. Down/Right forward, Up/Left back. The power button no longer pages
-  // (short press now toggles the gyroscope lock; see core/Power.h).
+  // (short press now toggles the gyroscope lock; see app/Power.h).
   int consumeReaderPageDelta();
 
  private:

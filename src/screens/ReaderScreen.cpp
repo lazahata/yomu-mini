@@ -7,7 +7,6 @@
 #include <Memory.h>
 
 #include <cstdio>
-#include <cstring>
 
 #include <algorithm>
 
@@ -73,9 +72,7 @@ const char* ReaderScreen::bookError() const {
   return openError;
 }
 
-const std::vector<ts::ChapterInfo>& ReaderScreen::bookChapters() { return book->getChapters(); }
-
-BookFace* ReaderScreen::cjkFont() { return (loaded && book) ? book->cjkFont() : nullptr; }
+ReadFace* ReaderScreen::cjkFont() { return (loaded && book) ? book->cjkFont() : nullptr; }
 
 void ReaderScreen::loadProgress() {
   char p[64];
@@ -136,10 +133,7 @@ void ReaderScreen::onEnter() {
       fontPath[0] = '\0';
     }
     ok = book->open(bookPath, &ReaderScreen::onOpenProgress, this, fontPath[0] ? fontPath : nullptr, page, resumeAtom,
-                    ReadingFont::activeFaceIndex(), settings.fontEmPx, settings.topMarginPx);
-    if (!ok) {
-      openError = book->lastError();
-    }
+                    settings.fontFaceIndex, settings.fontEmPx, settings.topMarginPx);
   }
   if (!ok) {
     LOG_ERR("RDR", "Failed to open %s: %s", bookPath, bookError());
@@ -190,7 +184,8 @@ void ReaderScreen::loop() {
   }
   if (input.wasReleased(MappedInput::Button::Confirm)) {
     pagesUntilFull = 1;
-    auto screen = makeUniqueNoThrow<ChapterSelectionScreen>(gfx, input, *this, bookChapters(), page, bookPageCount());
+    auto screen =
+        makeUniqueNoThrow<ChapterSelectionScreen>(gfx, input, *this, book->getChapters(), page, bookPageCount());
     if (!screen) {
       LOG_ERR("RDR", "OOM: chapters");
       return;

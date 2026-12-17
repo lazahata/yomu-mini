@@ -63,8 +63,6 @@ struct LayoutOptions {
   int16_t height = 792;
   uint8_t em = 47;
   int16_t margin = 0;  // top and bottom only, in pixels. The sides stay at the edge.
-  bool compactColumns = false;
-  bool hasRuby = true;
   WritingMode mode = WritingMode::VerticalRl;
   // 横書き Latin advance in px. Null keeps every non-約物 glyph on the em grid.
   int16_t (*measure)(void* ctx, uint32_t cp, int16_t em) = nullptr;

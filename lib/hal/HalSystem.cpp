@@ -25,8 +25,13 @@
 #define MAX_PANIC_STACK_DEPTH 32
 #define PANIC_CAPTURE_MAGIC 0x50414E49u
 
+struct PanicStackFrame {
+  uint32_t sp;
+  uint32_t spp[8];
+};
+
 RTC_NOINIT_ATTR char panicMessage[256];
-RTC_NOINIT_ATTR HalSystem::StackFrame panicStack[MAX_PANIC_STACK_DEPTH];
+RTC_NOINIT_ATTR PanicStackFrame panicStack[MAX_PANIC_STACK_DEPTH];
 #ifdef __XTENSA__
 RTC_NOINIT_ATTR uint32_t panicBtPc[MAX_PANIC_STACK_DEPTH];
 RTC_NOINIT_ATTR uint32_t panicBtSp[MAX_PANIC_STACK_DEPTH];
@@ -121,26 +126,6 @@ void IRAM_ATTR __wrap_panic_print_backtrace(const void* frame, int core) {
   panicCaptureMarker = PANIC_CAPTURE_MAGIC;
 
   __real_panic_print_backtrace(frame, core);
-#elif defined(__riscv)
-  // Copied from components/esp_system/port/arch/riscv/panic_arch.c
-  uint32_t sp = (uint32_t)((RvExcFrame*)frame)->sp;
-  const int per_line = 8;
-  int depth = 0;
-  for (int x = 0; x < 1024; x += per_line * sizeof(uint32_t)) {
-    uint32_t* spp = (uint32_t*)(sp + x);
-    panicStack[depth].sp = sp + x;
-    for (int y = 0; y < per_line; y++) {
-      panicStack[depth].spp[y] = spp[y];
-    }
-
-    depth++;
-    if (depth >= MAX_PANIC_STACK_DEPTH) {
-      break;
-    }
-  }
-  panicCaptureMarker = PANIC_CAPTURE_MAGIC;
-
-  __real_panic_print_backtrace(frame, core);
 #else
   __real_panic_print_backtrace(frame, core);
 #endif
@@ -148,6 +133,61 @@ void IRAM_ATTR __wrap_panic_print_backtrace(const void* frame, int core) {
 }
 
 namespace HalSystem {
+
+namespace {
+
+void clearPanic() {
+  panicCaptureMarker = 0;
+  panicMessage[0] = '\0';
+  for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
+    panicStack[i].sp = 0;
+  }
+#ifdef __XTENSA__
+  panicBtCount = 0;
+  panicExcCause = 0;
+  panicExcVaddr = 0;
+#endif
+  clearLastLogs();
+}
+
+std::string buildPanicReport() {
+  std::string info;
+
+  auto toHex = [](uint32_t value) {
+    char buffer[9];
+    snprintf(buffer, sizeof(buffer), "%08X", value);
+    return std::string(buffer);
+  };
+
+  info += "yomu version: " YOMU_VERSION;
+  info += "\n\nPanic reason: " + std::string(panicMessage);
+#ifdef __XTENSA__
+  if (panicCaptureMarker == PANIC_CAPTURE_MAGIC && panicBtCount > 0 && panicBtCount <= MAX_PANIC_STACK_DEPTH) {
+    info += "\n\nException: cause=0x" + toHex(panicExcCause) + " vaddr=0x" + toHex(panicExcVaddr);
+    info += "\nBacktrace:";
+    for (uint32_t i = 0; i < panicBtCount; ++i) {
+      info += " 0x" + toHex(panicBtPc[i]) + ":0x" + toHex(panicBtSp[i]);
+    }
+  }
+#endif
+  info += "\n\nLast logs:\n" + getLastLogs();
+  info += "\n\nStack memory:\n";
+
+  for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
+    if (panicStack[i].sp == 0) {
+      break;
+    }
+    info += "0x" + toHex(panicStack[i].sp) + ": ";
+    for (size_t j = 0; j < 8; j++) {
+      info += "0x" + toHex(panicStack[i].spp[j]) + " ";
+    }
+    info += "\n";
+  }
+
+  return info;
+}
+
+}  // namespace
 
 void begin() {
   // On a panic reboot, preserve diagnostics until checkPanic() has tried to write them to the SD card.
@@ -167,7 +207,7 @@ void begin() {
 
 void checkPanic() {
   if (isRebootFromPanic()) {
-    auto panicInfo = getPanicInfo(true);
+    auto panicInfo = buildPanicReport();
     auto file = Storage.open("/crash_report.txt", O_WRITE | O_CREAT | O_TRUNC);
     if (file) {
       const size_t written = file.write(panicInfo.c_str(), panicInfo.size());
@@ -182,61 +222,6 @@ void checkPanic() {
     } else {
       LOG_ERR("SYS", "Failed to open crash_report.txt for writing");
     }
-  }
-}
-
-void clearPanic() {
-  panicCaptureMarker = 0;
-  panicMessage[0] = '\0';
-  for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
-    panicStack[i].sp = 0;
-  }
-#ifdef __XTENSA__
-  panicBtCount = 0;
-  panicExcCause = 0;
-  panicExcVaddr = 0;
-#endif
-  clearLastLogs();
-}
-
-std::string getPanicInfo(bool full) {
-  if (!full) {
-    return panicMessage;
-  } else {
-    std::string info;
-
-    auto toHex = [](uint32_t value) {
-      char buffer[9];
-      snprintf(buffer, sizeof(buffer), "%08X", value);
-      return std::string(buffer);
-    };
-
-    info += "yomu version: " YOMU_VERSION;
-    info += "\n\nPanic reason: " + std::string(panicMessage);
-#ifdef __XTENSA__
-    if (panicCaptureMarker == PANIC_CAPTURE_MAGIC && panicBtCount > 0 && panicBtCount <= MAX_PANIC_STACK_DEPTH) {
-      info += "\n\nException: cause=0x" + toHex(panicExcCause) + " vaddr=0x" + toHex(panicExcVaddr);
-      info += "\nBacktrace:";
-      for (uint32_t i = 0; i < panicBtCount; ++i) {
-        info += " 0x" + toHex(panicBtPc[i]) + ":0x" + toHex(panicBtSp[i]);
-      }
-    }
-#endif
-    info += "\n\nLast logs:\n" + getLastLogs();
-    info += "\n\nStack memory:\n";
-
-    for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
-      if (panicStack[i].sp == 0) {
-        break;
-      }
-      info += "0x" + toHex(panicStack[i].sp) + ": ";
-      for (size_t j = 0; j < 8; j++) {
-        info += "0x" + toHex(panicStack[i].spp[j]) + " ";
-      }
-      info += "\n";
-    }
-
-    return info;
   }
 }
 

@@ -1,10 +1,12 @@
 #include "TypesetBook.h"
 
 #include "PicturePage.h"
+#include "TextIr.h"
 
 #include <HalTime.h>
 #include <Logging.h>
 #include <ScratchHeap.h>
+#include <Utf8.h>
 #include <X4cPins.h>
 
 #include <algorithm>
@@ -113,32 +115,11 @@ void copyBasename(char* out, const size_t outSize, const char* path) {
 
 // Chapter titles are short. The name buffer is 80 bytes including the NUL.
 void appendHeadingCp(char* name, int& n, const uint32_t cp) {
-  unsigned char tmp[4];
-  int len = 0;
-  if (cp < 0x80) {
-    tmp[0] = static_cast<unsigned char>(cp);
-    len = 1;
-  } else if (cp < 0x800) {
-    tmp[0] = static_cast<unsigned char>(0xC0 | (cp >> 6));
-    tmp[1] = static_cast<unsigned char>(0x80 | (cp & 0x3F));
-    len = 2;
-  } else if (cp < 0x10000) {
-    if (cp >= 0xD800 && cp <= 0xDFFF) {
-      return;
-    }
-    tmp[0] = static_cast<unsigned char>(0xE0 | (cp >> 12));
-    tmp[1] = static_cast<unsigned char>(0x80 | ((cp >> 6) & 0x3F));
-    tmp[2] = static_cast<unsigned char>(0x80 | (cp & 0x3F));
-    len = 3;
-  } else if (cp <= 0x10FFFF) {
-    tmp[0] = static_cast<unsigned char>(0xF0 | (cp >> 18));
-    tmp[1] = static_cast<unsigned char>(0x80 | ((cp >> 12) & 0x3F));
-    tmp[2] = static_cast<unsigned char>(0x80 | ((cp >> 6) & 0x3F));
-    tmp[3] = static_cast<unsigned char>(0x80 | (cp & 0x3F));
-    len = 4;
-  } else {
+  if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) {
     return;
   }
+  char tmp[4];
+  const int len = static_cast<int>(utf8EncodeCodepoint(cp, tmp));
   if (n < 0 || n + len >= 80) {
     return;
   }
@@ -317,14 +298,12 @@ bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void
   layoutOpt.height = static_cast<int16_t>(x4c::kDisplayWidth);
   layoutOpt.em = font.emPx();
   layoutOpt.margin = static_cast<int16_t>(marginPx);
-  layoutOpt.hasRuby = true;
-  layoutOpt.compactColumns = false;
   layoutOpt.mode = ts::WritingMode::VerticalRl;
   layoutOpt.measure = [](void* ctx, uint32_t cp, int16_t em) -> int16_t {
     if (!ctx || em <= 0) {
       return 0;
     }
-    return static_cast<BookFace*>(ctx)->advancePx(cp, em);
+    return static_cast<ReadFace*>(ctx)->advancePx(cp, em);
   };
   layoutOpt.measureCtx = &font;
 

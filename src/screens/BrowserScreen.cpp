@@ -1,6 +1,5 @@
 #include "screens/BrowserScreen.h"
 
-#include <EpdFontFamily.h>
 #include <Gfx.h>
 #include <HalClock.h>
 #include <HalPowerManager.h>
@@ -219,25 +218,11 @@ void BrowserScreen::render() {
   } else {
     const int last = std::min(window + rows, static_cast<int>(entries.size()));
     if (cjk.loaded()) {
-      const EpdFontFamily* ui = gfx.font(FONT_UI);
       uint16_t ids[192];
       uint16_t n = 0;
-      auto collect = [&](const char* s) {
-        const unsigned char* p = reinterpret_cast<const unsigned char*>(s);
-        uint32_t cp = 0;
-        while ((cp = utf8NextCodepoint(&p)) && n < 192) {
-          if (ui && ui->hasCodepoint(cp)) {
-            continue;
-          }
-          const uint16_t id = cjk.glyphId(cp);
-          if (id != 0xFFFF) {
-            ids[n++] = id;
-          }
-        }
-      };
-      collect(path.c_str());
+      ui::collectCjkGlyphs(gfx, cjk, path.c_str(), ids, n, 192);
       for (int i = window; i < last; ++i) {
-        collect(entries[static_cast<size_t>(i)].c_str());
+        ui::collectCjkGlyphs(gfx, cjk, entries[static_cast<size_t>(i)].c_str(), ids, n, 192);
       }
       cjk.prewarm(ids, n, false);
     }

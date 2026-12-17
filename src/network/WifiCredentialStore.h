@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-// Saved Wi-Fi networks, persisted as a flat binary file (mirrors core/Settings.h).
+// Saved Wi-Fi networks, persisted as a flat binary file (mirrors app/Settings.h).
 // Fixed capacity: no dynamic growth, no JSON dependency.
 class WifiCredentialStore {
  public:
@@ -35,9 +35,6 @@ class WifiCredentialStore {
   void setLastConnected(const char* ssid);
   // Empty string if none.
   const char* lastConnected() const { return lastConnectedSsid; }
-
-  const Entry* entries() const { return slots; }
-  int capacity() const { return kMaxNetworks; }
 
  private:
   uint32_t magic = MAGIC;

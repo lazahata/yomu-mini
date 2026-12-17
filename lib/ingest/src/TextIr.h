@@ -13,9 +13,6 @@ namespace ts {
 class Utf8AtomReader {
  public:
   void bind(HalFile* file);
-  void seek(uint32_t byteOffset);
-  uint32_t position() const { return pos; }
-  bool atEnd() const { return eof && unreadByte < 0 && pendingN == 0 && queueCount == 0 && tailN == 0; }
 
   // Fills `out` and records the starting byte offset of that atom in `atomPos`.
   bool next(Atom& out, uint32_t& atomPos);

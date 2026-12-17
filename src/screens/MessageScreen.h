@@ -4,10 +4,9 @@
 
 class MessageScreen final : public Screen {
   char text[96]{};
-  bool allowHome = true;
 
  public:
-  MessageScreen(Gfx& gfx, MappedInput& input, const char* message, bool allowHome = true);
+  MessageScreen(Gfx& gfx, MappedInput& input, const char* message);
   void loop() override;
   void render() override;
 };

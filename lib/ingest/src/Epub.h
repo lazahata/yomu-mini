@@ -1,6 +1,5 @@
 #pragma once
 
-#include "AtomFile.h"
 #include "HtmlIR.h"
 #include "Zip.h"
 
@@ -28,14 +27,13 @@ class EpubBook {
   // pageW/pageH gate picture capture. picturePath receives the image bytes. Either may be empty.
   // `maxSpines` of 0xFFFF ingests the whole spine (the historical open). A smaller
   // count ingests [spineBegin, spineBegin + maxSpines). `appendAtoms` keeps the
-  // IRA6 prefix and truncates it back to `atomKeep` before writing the next slice.
+  // IRAF prefix and truncates it back to `atomKeep` before writing the next slice.
   bool open(const char* epubPath, const char* atomPath, ProgressFn progress = nullptr, void* progressCtx = nullptr,
             uint16_t pageW = 0, uint16_t pageH = 0, const char* picturePath = nullptr, uint16_t spineBegin = 0,
             uint16_t maxSpines = 0xFFFF, bool appendAtoms = false, uint32_t atomKeep = 0);
   void close();
 
   const char* title() const { return bookTitle; }
-  const char* author() const { return bookAuthor; }
   WritingMode bookMode() const { return mode; }
   // Later slices of a book already known to be vertical. Survives open()'s close().
   void preferVertical() { verticalPreferred = true; }
@@ -54,14 +52,10 @@ class EpubBook {
     uint16_t chCount = 0;
     uint32_t atomOff = 0;
     uint8_t kind = kOther;
-    uint8_t compact = 0;
-    uint8_t hasMode = 0;
     uint8_t done = 0;
     uint8_t plate = 0;  // Pre-paginated item. Its picture is a page of its own.
-    WritingMode mode = WritingMode::VerticalRl;
     char title[64]{};
   };
-  const Spine* spine(uint16_t i) const { return (items && i < nSpine) ? &items[i] : nullptr; }
 
   struct TocEntry {
     char title[80]{};
@@ -70,7 +64,6 @@ class EpubBook {
     uint16_t spine = 0xFFFFu;
     // The piece after '#'. href itself has no fragment, so spine matching stays a path compare.
     char fragment[40]{};
-    uint8_t depth = 0;
   };
   uint16_t tocCount() const { return nToc; }
   const TocEntry& toc(uint16_t i) const { return tocs[i]; }
@@ -91,7 +84,6 @@ class EpubBook {
   uint16_t nAnchor = 0;
   uint16_t anchorCap = 0;
   char bookTitle[128]{};
-  char bookAuthor[64]{};
   char ncxHref[96]{};
   char navHref[96]{};
   WritingMode mode = WritingMode::VerticalRl;
@@ -105,7 +97,7 @@ class EpubBook {
   bool parseNcx(HtmlSax& sax);
   bool parseNavDoc(HtmlSax& sax);
   bool loadTocDoc(const char* opfDir);
-  void addToc(const char* title, const char* href, uint8_t depth = 0);
+  void addToc(const char* title, const char* href);
   void bindTocToSpine();
   void noteAnchor(uint16_t spine, const char* id, uint32_t atomOff);
   uint32_t anchorOffset(uint16_t spine, const char* id) const;

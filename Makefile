@@ -1,4 +1,4 @@
-# Native host test build for yomu-mini (ingest + typeset + paint helpers).
+# Native host test build for yomu-mini (ingest + typeset + dither + TTC utils).
 # Firmware builds use PlatformIO (`pio run`).
 
 CC ?= cc
@@ -25,6 +25,7 @@ CXXFLAGS ?= -std=gnu++20 -O2 -Wall -Wextra -Werror \
 CFLAGS ?= -std=gnu11 -O2 -w -D_FILE_OFFSET_BITS=64 \
 	-DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_APIS \
 	-DMINIZ_NO_ARCHIVE_WRITING_APIS -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES \
+	-DMINIZ_NO_DEFLATE_APIS -DMINIZ_NO_ZLIB_APIS \
 	$(COMMON_INC) $(DEPFLAGS)
 
 INGEST_CPPS := \
@@ -39,7 +40,6 @@ INGEST_CPPS := \
 	lib/ingest/src/Zip.cpp
 
 INGEST_CS := \
-	lib/ingest/src/puff.c \
 	lib/ingest/src/dec_tjpgd.c \
 	lib/ingest/src/dec_pngle.c \
 	lib/Miniz/miniz.c
@@ -81,10 +81,10 @@ $(BUILD)/%.o: %.c
 $(BUILD)/test_typeset: $(BUILD)/test/test_typeset.o $(CORE_OBJS)
 	$(CXX) $(CXXFLAGS) $^ -o $@
 
-$(BUILD)/test_layout: $(BUILD)/tools/xgf2/test_layout.o $(BUILD)/lib/typeset/src/Layout.o $(BUILD)/lib/typeset/src/Kinsoku.o
+$(BUILD)/test_layout: $(BUILD)/test/test_layout.o $(BUILD)/lib/typeset/src/Layout.o $(BUILD)/lib/typeset/src/Kinsoku.o
 	$(CXX) $(CXXFLAGS) $^ -o $@
 
-$(BUILD)/test_htmlir: $(BUILD)/tools/xgf2/test_htmlir.o \
+$(BUILD)/test_htmlir: $(BUILD)/test/test_htmlir.o \
 	$(BUILD)/lib/ingest/src/HtmlSax.o \
 	$(BUILD)/lib/ingest/src/HtmlIR.o \
 	$(BUILD)/lib/ingest/src/FaceCss.o \

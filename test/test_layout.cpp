@@ -1,7 +1,4 @@
-// Host test for em-grid 縦書き + 禁則. Compile:
-//   c++ -std=c++20 -DTS_MAX_GLYPHS=256 -I lib/typeset/src -I lib/Book \
-//     tools/xgf2/test_layout.cpp lib/typeset/src/Layout.cpp lib/typeset/src/Kinsoku.cpp \
-//     -o /tmp/test_layout && /tmp/test_layout
+// Host test for em-grid 縦書き + 禁則 (run via `make test`).
 
 #include "Kinsoku.h"
 #include "Layout.h"
@@ -40,7 +37,6 @@ int main() {
   opt.height = 80;
   opt.em = 20;
   opt.margin = 0;
-  opt.hasRuby = true;
   opt.mode = ts::WritingMode::VerticalRl;
 
   ts::PageLayouter lay;

@@ -20,13 +20,11 @@ class FileTransferServer {
   bool begin();
   void stop();
   void handleClient();
-  bool isRunning() const { return running; }
   // Empty if mDNS didn't start (e.g. begin() not called or it failed).
   const std::string& hostname() const { return mdnsHostname; }
 
  private:
   std::unique_ptr<HttpServer> server;
-  bool running = false;
   bool mdnsStarted = false;
   std::string mdnsHostname;
 
@@ -68,7 +66,6 @@ class FileTransferServer {
   void handleRoot() const;
   void handleStatus() const;
   void handleTime();
-  void handleTimezone();
   void handleFileList() const;
   void handleFonts() const;
   void handleFontSelect();
@@ -80,7 +77,7 @@ class FileTransferServer {
   void handleDelete() const;
   void handleNotFound() const;
 
-  bool installUploadHandler();
+  void installUploadHandler();
   bool handleUploadStart();
   bool handleUploadChunk(const uint8_t* data, size_t len);
   void handleUploadEnd(uint64_t totalBytes);

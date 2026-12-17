@@ -52,10 +52,8 @@ constexpr uint8_t kAddrQmi8658Alt = 0x6A;
 
 enum class DisplayController : uint8_t { Ssd1677, Uc8179, Uc8279 };
 
-// Runtime panel controller state populated at boot by detectDisplayController().
+// Runtime panel controller state populated at boot by HalGPIO::begin().
 DisplayController displayController();
-uint8_t displayControllerVariant();
 const char* displayControllerName();
-void detectDisplayController();
 
 }  // namespace x4c

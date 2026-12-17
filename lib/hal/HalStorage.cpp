@@ -29,10 +29,6 @@ class HalStorage::StorageLock {
   HalStorage::StorageLock lock;               \
   return SDCard.method(__VA_ARGS__);
 
-size_t HalStorage::readFileToBuffer(const char* path, char* buffer, size_t bufferSize, size_t maxBytes) {
-  HAL_STORAGE_WRAPPED_CALL(readFileToBuffer, path, buffer, bufferSize, maxBytes);
-}
-
 bool HalStorage::ensureDirectoryExists(const char* path) { HAL_STORAGE_WRAPPED_CALL(ensureDirectoryExists, path); }
 
 class HalFile::Impl {
@@ -128,8 +124,6 @@ bool HalStorage::openFileForWrite(const char* moduleName, const std::string& pat
   return openFileForWrite(moduleName, path.c_str(), file);
 }
 
-bool HalStorage::removeDir(const char* path) { HAL_STORAGE_WRAPPED_CALL(removeDir, path); }
-
 #define HAL_FILE_WRAPPED_CALL(method, ...) \
   HalStorage::StorageLock lock;            \
   assert(impl != nullptr);                 \
@@ -147,7 +141,6 @@ bool HalFile::sync() {
   HAL_FILE_WRAPPED_CALL(sync, );
 }
 size_t HalFile::getName(char* name, size_t len) { HAL_FILE_WRAPPED_CALL(getName, name, len); }
-size_t HalFile::size() { HAL_FILE_FORWARD_CALL(size, ); }
 size_t HalFile::fileSize() { HAL_FILE_FORWARD_CALL(fileSize, ); }
 uint64_t HalFile::fileSize64() { HAL_FILE_FORWARD_CALL(fileSize, ); }
 bool HalFile::seek(size_t pos) { HAL_FILE_WRAPPED_CALL(seekSet, pos); }
@@ -159,23 +152,6 @@ bool HalFile::probeContiguous() {
   uint32_t end = 0;
   return impl->file.contiguousRange(&bgn, &end);
 }
-bool HalFile::getPos(uint64_t* position, uint32_t* cluster) {
-  HalStorage::StorageLock lock;
-  assert(impl != nullptr && position && cluster);
-  fspos_t pos{};
-  impl->file.fgetpos(&pos);
-  *position = pos.position;
-  *cluster = pos.cluster;
-  return pos.cluster != 0;
-}
-void HalFile::setPos(const uint64_t position, const uint32_t cluster) {
-  HalStorage::StorageLock lock;
-  assert(impl != nullptr);
-  fspos_t pos;
-  pos.position = position;
-  pos.cluster = cluster;
-  impl->file.fsetpos(&pos);
-}
 bool HalFile::seekCur(int64_t offset) { HAL_FILE_WRAPPED_CALL(seekCur, offset); }
 bool HalFile::seekSet(size_t offset) { HAL_FILE_WRAPPED_CALL(seekSet, offset); }
 bool HalFile::preAllocate(uint64_t length) { HAL_FILE_WRAPPED_CALL(preAllocate, length); }
@@ -183,10 +159,8 @@ bool HalFile::truncate(uint64_t length) { HAL_FILE_WRAPPED_CALL(truncate, length
 int HalFile::available() const { HAL_FILE_WRAPPED_CALL(available, ); }
 size_t HalFile::position() const { HAL_FILE_WRAPPED_CALL(position, ); }
 int HalFile::read(void* buf, size_t count) { HAL_FILE_WRAPPED_CALL(read, buf, count); }
-int HalFile::read() { HAL_FILE_WRAPPED_CALL(read, ); }
 size_t HalFile::write(const uint8_t* buf, size_t count) { HAL_FILE_WRAPPED_CALL(write, buf, count); }
 size_t HalFile::write(const void* buf, size_t count) { HAL_FILE_WRAPPED_CALL(write, buf, count); }
-size_t HalFile::write(uint8_t b) { HAL_FILE_WRAPPED_CALL(write, b); }
 void HalFile::clearWriteError() {
   if (!impl) {
     return;
@@ -194,9 +168,7 @@ void HalFile::clearWriteError() {
   HalStorage::StorageLock lock;
   impl->file.clearWriteError();
 }
-bool HalFile::rename(const char* newPath) { HAL_FILE_WRAPPED_CALL(rename, newPath); }
 bool HalFile::isDirectory() const { HAL_FILE_FORWARD_CALL(isDirectory, ); }
-void HalFile::rewindDirectory() { HAL_FILE_WRAPPED_CALL(rewindDirectory, ); }
 bool HalFile::close() {
   if (impl == nullptr) {
     return true;

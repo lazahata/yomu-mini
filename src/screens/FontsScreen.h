@@ -1,6 +1,6 @@
 #pragma once
 
-#include <BookFace.h>
+#include <ReadFace.h>
 
 #include <string>
 #include <vector>
@@ -16,7 +16,7 @@ class FontsScreen final : public Screen {
   std::vector<Entry> entries;
   int index = 0;
   int window = 0;
-  BookFace cjk;
+  ReadFace cjk;
 
   void load();
   void loadCjk();

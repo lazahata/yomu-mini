@@ -26,8 +26,7 @@ bool isSkip(const char* name) {
 bool isVoidTag(const char* name) {
   return eq(name, "area") || eq(name, "base") || eq(name, "br") || eq(name, "col") || eq(name, "embed") ||
          eq(name, "hr") || eq(name, "img") || eq(name, "input") || eq(name, "link") || eq(name, "meta") ||
-         eq(name, "param") || eq(name, "source") || eq(name, "track") || eq(name, "wbr") || eq(name, "pagebreak") ||
-         eq(name, "mbp:pagebreak");
+         eq(name, "param") || eq(name, "source") || eq(name, "track") || eq(name, "wbr") || eq(name, "pagebreak");
 }
 
 bool isPara(const char* name) { return eq(name, "p") || eq(name, "li") || eq(name, "tr"); }
@@ -245,29 +244,15 @@ bool modeSpecified(const HtmlSax& sax) {
 }
 
 void appendTitleCp(char* buf, uint8_t& n, const size_t cap, const uint32_t cp) {
-  unsigned char tmp[4];
-  int tn = 0;
-  if (cp < 0x80) {
-    tmp[tn++] = static_cast<unsigned char>(cp);
-  } else if (cp < 0x800) {
-    tmp[tn++] = static_cast<unsigned char>(0xC0 | (cp >> 6));
-    tmp[tn++] = static_cast<unsigned char>(0x80 | (cp & 0x3F));
-  } else if (cp < 0x10000) {
-    tmp[tn++] = static_cast<unsigned char>(0xE0 | (cp >> 12));
-    tmp[tn++] = static_cast<unsigned char>(0x80 | ((cp >> 6) & 0x3F));
-    tmp[tn++] = static_cast<unsigned char>(0x80 | (cp & 0x3F));
-  } else if (cp < 0x110000) {
-    tmp[tn++] = static_cast<unsigned char>(0xF0 | (cp >> 18));
-    tmp[tn++] = static_cast<unsigned char>(0x80 | ((cp >> 12) & 0x3F));
-    tmp[tn++] = static_cast<unsigned char>(0x80 | ((cp >> 6) & 0x3F));
-    tmp[tn++] = static_cast<unsigned char>(0x80 | (cp & 0x3F));
-  } else {
+  if (cp > 0x10FFFFu) {
     return;
   }
-  if (static_cast<size_t>(n) + static_cast<size_t>(tn) >= cap) {
+  char tmp[4];
+  const size_t tn = utf8EncodeCodepoint(cp, tmp);
+  if (static_cast<size_t>(n) + tn >= cap) {
     return;
   }
-  memcpy(buf + n, tmp, static_cast<size_t>(tn));
+  memcpy(buf + n, tmp, tn);
   n = static_cast<uint8_t>(n + tn);
   buf[n] = 0;
 }
@@ -469,28 +454,6 @@ WritingMode modeInSlice(const char* s, const size_t n, bool& found) {
 
 }  // namespace
 
-
-void splitReading(const uint32_t* rt, const uint8_t rtN, const uint8_t baseN, uint32_t* out, uint8_t* outCount) {
-  for (uint8_t i = 0; i < baseN; ++i) {
-    outCount[i] = 0;
-  }
-  if (baseN == 0) {
-    return;
-  }
-  if (rtN == baseN) {
-    for (uint8_t i = 0; i < baseN; ++i) {
-      out[i * 4] = rt[i];
-      outCount[i] = 1;
-    }
-    return;
-  }
-  const uint8_t n = rtN > 4 ? 4 : rtN;
-  outCount[0] = n;
-  for (uint8_t i = 0; i < n; ++i) {
-    out[i] = rt[i];
-  }
-}
-
 static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result);
 
 bool sniffWritingMode(const char* data, const size_t len, WritingMode& mode) {
@@ -545,7 +508,7 @@ bool sniffWritingMode(const char* data, const size_t len, WritingMode& mode) {
   return false;
 }
 
-bool textOutsideTagsIsLong(const char* data, const size_t len) {
+static bool textOutsideTagsIsLong(const char* data, const size_t len) {
   if (!data || len == 0) {
     return false;
   }
@@ -754,7 +717,6 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
   uint32_t rubyRt[8]{};
   uint8_t rubyRtN = 0;
   bool inRt = false;
-  bool inRb = false;
   bool lastWasGap = true;
   bool lastWasCol = false;
   bool lastWasGlyph = false;
@@ -860,7 +822,6 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
   int tocStack[8]{};
   uint8_t tocTop = 0;
   bool tocPara = false;
-  bool sawToc = false;
 
   auto flushRubyPair = [&](const uint32_t pos) {
     if (rubyBaseN == 0) {
@@ -888,12 +849,9 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
         emitCh(rubyBase[i], nullptr, 0, pos);
       }
     } else {
-      uint32_t packed[8 * 4]{};
-      uint8_t counts[8]{};
       const uint8_t bases = rubyBaseN > 8 ? 8 : rubyBaseN;
-      splitReading(rubyRt, rubyRtN, bases, packed, counts);
       for (uint8_t i = 0; i < bases; ++i) {
-        emitCh(rubyBase[i], packed + i * 4, counts[i], pos);
+        emitCh(rubyBase[i], &rubyRt[i], 1, pos);
       }
     }
     rubyBaseN = 0;
@@ -1040,7 +998,6 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
       if (eq(sax.name, "html") || eq(sax.name, "body")) {
         if (modeSpecified(sax)) {
           res.mode = modeFromSax(sax);
-          res.hasMode = true;
         }
         if (eq(sax.name, "body")) {
           if (sax.hasClass("p-image") || sax.hasClass("p-cover") || sax.hasClassPrefix("p-tobira")) {
@@ -1065,7 +1022,6 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
       }
       if (!isEmpty && isTocContainer(sax) && tocTop < 8) {
         tocStack[tocTop++] = depth;
-        sawToc = true;
       }
       const int em = startEmFromClass(sax);
       if (!isEmpty && indentTop < 15) {
@@ -1082,15 +1038,12 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
         rubyBaseN = 0;
         rubyRtN = 0;
         inRt = false;
-        inRb = false;
       } else if (eq(sax.name, "rt")) {
         if (rubyDepth > 0 && rubyBaseN > 0 && rubyRtN > 0) {
           flushRubyPair(sax.pos);
         }
         inRt = true;
         rubyRtN = 0;
-      } else if (eq(sax.name, "rb")) {
-        inRb = true;
       } else if (eq(sax.name, "br")) {
         Atom g{};
         g.kind = AtomKind::Gap;
@@ -1109,16 +1062,6 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
           titleN = 0;
         }
         inHeading = true;
-        if (sink.heading) {
-          char hid[64];
-          hid[0] = 0;
-          if (!sax.attr("id", hid, sizeof(hid)) || hid[0] == 0) {
-            sax.attr("name", hid, sizeof(hid));
-          }
-          if (hid[0]) {
-            sink.heading(sink.ctx, hid);
-          }
-        }
         Atom c{};
         c.kind = AtomKind::ColumnBreak;
         c.startEm = static_cast<uint8_t>(indent);
@@ -1162,7 +1105,6 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
             emit(c, sax.pos);
             if (line) {
               tocPara = true;
-              sawToc = true;
             }
           } else if (!lastWasGap && !lastWasCol) {
             Atom g{};
@@ -1196,159 +1138,7 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
           }
         }
         const bool oneChar = nCp == 1 && !isPlaceholder(cps[0]);
-        if (sink.imageLongSide) {
-          if (strncmp(src, "data:", 5) == 0) {
-            src[0] = 0;
-          }
-          uint32_t shown[24]{};
-          uint8_t sn = 0;
-          if (alt[0]) {
-            const unsigned char* ap = reinterpret_cast<const unsigned char*>(alt);
-            const unsigned char* end = ap + strlen(alt);
-            while (ap < end && sn < 24) {
-              const unsigned char* next = ap;
-              const uint32_t cp = utf8NextCodepoint(&next);
-              if (next == ap || cp == 0) {
-                break;
-              }
-              ap = next;
-              shown[sn++] = cp;
-            }
-          }
-          uint8_t begin = 0;
-          while (begin < sn && isWsCp(shown[begin])) {
-            ++begin;
-          }
-          while (sn > begin && isWsCp(shown[sn - 1])) {
-            --sn;
-          }
-          if (begin > 0) {
-            sn = static_cast<uint8_t>(sn - begin);
-            for (uint8_t i = 0; i < sn; ++i) {
-              shown[i] = shown[begin + i];
-            }
-          }
-          const bool shortChar = sn >= 1 && sn <= 2 && !isPlaceholder(shown[0]);
-          bool useful = sn > 0 && sn <= 24;
-          if (useful) {
-            bool onlyGeta = true;
-            for (uint8_t i = 0; i < sn; ++i) {
-              if (shown[i] != 0x3013 && shown[i] != 0xFFFD) {
-                onlyGeta = false;
-                break;
-              }
-            }
-            useful = !onlyGeta;
-          }
-          auto pushBase = [&](const uint32_t cp) {
-            if (rubyDepth > 0) {
-              if (inRt) {
-                if (rubyRtN < 8) {
-                  rubyRt[rubyRtN++] = cp;
-                }
-              } else if (!isWsCp(cp) && rubyBaseN < 8) {
-                rubyBase[rubyBaseN++] = cp;
-              }
-              return;
-            }
-            if (capturingTitle) {
-              appendTitleCp(titleBuf, titleN, sizeof(titleBuf), cp);
-            }
-            emitCh(cp, nullptr, 0, sax.pos);
-          };
-          auto emitAltRun = [&]() {
-            uint32_t digits[24]{};
-            uint8_t dN = 0;
-            auto flushDigits = [&]() {
-              if (dN == 0) {
-                return;
-              }
-              if (dN >= 2 && dN <= 4 && rubyDepth == 0) {
-                Atom t{};
-                t.kind = AtomKind::Tcy;
-                t.cp = digits[0];
-                t.tcyCount = dN;
-                t.emphasis = curEmph;
-                stamp(t);
-                for (uint8_t i = 0; i < dN; ++i) {
-                  t.tcy[i] = digits[i];
-                  if (capturingTitle) {
-                    appendTitleCp(titleBuf, titleN, sizeof(titleBuf), digits[i]);
-                  }
-                }
-                emit(t, sax.pos);
-              } else {
-                for (uint8_t i = 0; i < dN; ++i) {
-                  pushBase(digits[i]);
-                }
-              }
-              dN = 0;
-            };
-            for (uint8_t i = 0; i < sn; ++i) {
-              if (shown[i] >= '0' && shown[i] <= '9' && dN < 24) {
-                digits[dN++] = shown[i];
-                continue;
-              }
-              flushDigits();
-              pushBase(shown[i]);
-            }
-            flushDigits();
-          };
-          auto emitInline = [&]() {
-            if (sink.picture && src[0]) {
-              sink.picture(sink.ctx, src);
-            }
-            Atom pic{};
-            pic.kind = AtomKind::Picture;
-            pic.cp = 0;
-            emit(pic, sax.pos);
-          };
-          auto emitPlate = [&]() {
-            uint16_t id = 0;
-            if (sink.picture && src[0]) {
-              id = sink.picture(sink.ctx, src);
-            }
-            if (id == 0) {
-              return;
-            }
-            Atom pic{};
-            pic.kind = AtomKind::Picture;
-            pic.cp = id;
-            if (sink.forcePlate || (pictureBody && textCount < 2000)) {
-              pic.cp |= kPictureForcePage;
-            }
-            emit(pic, sax.pos);
-          };
-          if (gaiji) {
-            if (shortChar) {
-              pushBase(shown[0]);
-            } else if (const uint32_t mapped = cidChar(cidFromSrc(src))) {
-              pushBase(mapped);
-            } else if (src[0]) {
-              emitInline();
-            }
-          } else {
-            const bool sized = heightEmOf(sax) > 0;
-            if ((inHeading || sized) && useful) {
-              emitAltRun();
-            } else if (sized && src[0]) {
-              emitInline();
-            } else if (src[0]) {
-              const int side = sink.imageLongSide(sink.ctx, src);
-              if (side >= 0 && side < 64) {
-                if (useful) {
-                  emitAltRun();
-                }
-              } else if (side >= 0 && side <= 96) {
-                emitInline();
-              } else {
-                emitPlate();
-              }
-            } else if (sn > 0 && !isPlaceholder(shown[0])) {
-              pushBase(shown[0]);
-            }
-          }
-        } else if (gaiji) {
+        if (gaiji) {
           if (oneChar) {
             emitCh(cps[0], nullptr, 0, sax.pos);
           } else if (const uint32_t mapped = cidChar(cidFromSrc(src))) {
@@ -1420,8 +1210,6 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
         if (rubyBaseN > 0) {
           flushRubyPair(sax.pos);
         }
-      } else if (eq(sax.name, "rb")) {
-        inRb = false;
       } else if (eq(sax.name, "ruby")) {
         if (rubyBaseN > 0) {
           flushRubyPair(sax.pos);
@@ -1430,7 +1218,6 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
           --rubyDepth;
         }
         inRt = false;
-        inRb = false;
       } else if (eq(sax.name, "span") && tcyDepth > 0) {
         --tcyDepth;
         if (tcyN > 0) {
@@ -1514,9 +1301,6 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
     }
   }
 
-  if (!sink.longText && sawToc && textCount < 2000) {
-    res.compactColumns = true;
-  }
   if (titleBuf[0]) {
     snprintf(res.title, sizeof(res.title), "%s", titleBuf);
   }

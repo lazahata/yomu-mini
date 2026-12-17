@@ -33,9 +33,7 @@ unsigned long lastFlushMs = 0;
 
 bool contains(const char* line, const char* needle) { return line && strstr(line, needle) != nullptr; }
 
-bool skipForCard(const char* line) {
-  return contains(line, "] [PERF] ") || contains(line, "] [TS] gly ") || contains(line, "] [TS] perf ");
-}
+bool skipForCard(const char* line) { return contains(line, "] [TS] gly ") || contains(line, "] [TS] perf "); }
 
 void writeBuffer(const bool force = false) {
   const unsigned long now = millis();

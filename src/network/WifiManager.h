@@ -16,7 +16,7 @@ class WifiManager {
     bool encrypted;
   };
 
-  enum class ConnectState { Idle, Connecting, Connected, Failed };
+  enum class ConnectState { Connecting, Connected, Failed };
 
   static constexpr unsigned long kConnectTimeoutMs = 15000;
   static constexpr unsigned long kAutoConnectTimeoutMs = 8000;
@@ -30,7 +30,6 @@ class WifiManager {
   void prepareForTransfer();
   void disconnect();
 
-  bool isActive() const { return started; }
   bool isConnected() const;
   std::string localIP() const;
   std::string ssid() const;

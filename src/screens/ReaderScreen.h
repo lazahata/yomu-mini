@@ -30,7 +30,6 @@ class ReaderScreen final : public Screen {
   static void onOpenProgress(void* ctx, uint16_t done, uint16_t total);
   uint16_t bookPageCount() const;
   const char* bookError() const;
-  const std::vector<ts::ChapterInfo>& bookChapters();
 
  public:
   ReaderScreen(Gfx& gfx, MappedInput& input, const char* path);
@@ -43,5 +42,5 @@ class ReaderScreen final : public Screen {
 
   void jumpToPage(uint32_t targetPage);
   void openChapter(uint16_t chapterIndex);
-  BookFace* cjkFont();
+  ReadFace* cjkFont();
 };

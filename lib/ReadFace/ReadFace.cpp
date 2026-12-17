@@ -1,7 +1,7 @@
 #include "ReadFace.h"
 #include "TtcUtil.h"
 
-#include <EpdFontFamily.h>
+#include <EpdFont.h>
 #include <FontAlloc.h>
 #include <Gfx.h>
 #include <HalTime.h>
@@ -22,34 +22,11 @@ constexpr uint32_t kCacheBudget = 1024 * 1024;
 // 0.32 coverage cut (82/255): preserves thin Mincho hairlines while keeping
 // dense kanji interior counters open on the 1-bit panel.
 constexpr uint8_t kInkThreshold = 82;
-constexpr int kMaxSfntTables = 64;
 
 uint32_t tag4(const char a, const char b, const char c, const char d) {
   return (static_cast<uint32_t>(static_cast<uint8_t>(a)) << 24) |
          (static_cast<uint32_t>(static_cast<uint8_t>(b)) << 16) |
          (static_cast<uint32_t>(static_cast<uint8_t>(c)) << 8) | static_cast<uint8_t>(d);
-}
-
-uint32_t be32at(const uint8_t* p) {
-  return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
-         (static_cast<uint32_t>(p[2]) << 8) | p[3];
-}
-
-uint16_t be16at(const uint8_t* p) { return static_cast<uint16_t>((p[0] << 8) | p[1]); }
-
-bool readFully(HalFile& file, const uint32_t off, uint8_t* dst, const uint32_t n) {
-  uint32_t got = 0;
-  while (got < n) {
-    if (!file.seekSet(off + got)) {
-      return false;
-    }
-    const int r = file.read(dst + got, n - got);
-    if (r <= 0) {
-      return false;
-    }
-    got += static_cast<uint32_t>(r);
-  }
-  return true;
 }
 
 // Lower rank stays when the cache budget is tight. `glyf` is never cached.
@@ -106,57 +83,6 @@ void putPixel(uint8_t* slot, const uint8_t em, const int x, const int y, const u
   b = static_cast<uint8_t>(b | (0x80u >> (static_cast<unsigned>(x) & 7u)));
 }
 
-void paintRowBits(uint8_t* row, const int rowBits, int x, const uint8_t* src, int nBits, const bool black) {
-  int s = 0;
-  if (x < 0) {
-    s = -x;
-    nBits -= s;
-    x = 0;
-  }
-  if (nBits <= 0 || x >= rowBits) {
-    return;
-  }
-  if (nBits > rowBits - x) {
-    nBits = rowBits - x;
-  }
-  while (nBits > 0) {
-    const int dOff = x & 7;
-    const int sOff = s & 7;
-    int take = 8 - dOff;
-    if (take > 8 - sOff) {
-      take = 8 - sOff;
-    }
-    if (take > nBits) {
-      take = nBits;
-    }
-    uint8_t chunk = static_cast<uint8_t>(src[s >> 3] << sOff);
-    chunk = static_cast<uint8_t>(chunk >> dOff);
-    const uint8_t m = static_cast<uint8_t>(((1u << take) - 1u) << (8 - dOff - take));
-    const uint8_t bits = static_cast<uint8_t>(chunk & m);
-    if (black) {
-      row[x >> 3] &= static_cast<uint8_t>(~bits);
-    } else {
-      row[x >> 3] |= bits;
-    }
-    x += take;
-    s += take;
-    nBits -= take;
-  }
-}
-
-void fillRowMask(uint8_t* mask, const uint8_t* src, const uint8_t em, const int rowBytes) {
-  memset(mask, 0, 8);
-  int gx = 0;
-  for (int b = 0; b < rowBytes && gx < em; ++b) {
-    const uint8_t s = src[b];
-    for (int n = 0; n < 8 && gx < em; ++n, ++gx) {
-      if ((s & static_cast<uint8_t>(0x80u >> n)) != 0) {
-        mask[gx >> 3] |= static_cast<uint8_t>(1u << (7 - (gx & 7)));
-      }
-    }
-  }
-}
-
 void* cacheAlloc(const size_t bytes) {
 #if defined(ESP_PLATFORM) && defined(BOARD_HAS_PSRAM)
   return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -169,25 +95,10 @@ void* cacheAlloc(const size_t bytes) {
 #endif
 }
 
-void encodeUtf8Cp(const uint32_t cp, char out[5]) {
-  if (cp < 0x80) {
-    out[0] = static_cast<char>(cp);
-    out[1] = '\0';
-  } else if (cp < 0x800) {
-    out[0] = static_cast<char>(0xC0u | (cp >> 6));
-    out[1] = static_cast<char>(0x80u | (cp & 0x3Fu));
-    out[2] = '\0';
-  } else if (cp < 0x10000) {
-    out[0] = static_cast<char>(0xE0u | (cp >> 12));
-    out[1] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
-    out[2] = static_cast<char>(0x80u | (cp & 0x3Fu));
-    out[3] = '\0';
-  } else if (cp <= 0x10FFFF) {
-    out[0] = static_cast<char>(0xF0u | (cp >> 18));
-    out[1] = static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
-    out[2] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
-    out[3] = static_cast<char>(0x80u | (cp & 0x3Fu));
-    out[4] = '\0';
+void encodeUtf8Null(const uint32_t cp, char out[5]) {
+  if (cp <= 0x10FFFF) {
+    const size_t n = utf8EncodeCodepoint(cp, out);
+    out[n] = '\0';
   } else {
     out[0] = '\0';
   }
@@ -378,13 +289,27 @@ void ReadFace::close() {
   releaseFile();
   freeLru();
   fileSize = 0;
-  cacheBytes = 0;
   spanCount = 0;
   streamed = false;
   lastOpenOom = false;
   filepath[0] = '\0';
-  statHit = statMiss = statFf = statBlocked = 0;
+  statHit = statMiss = statFf = 0;
   statSdReads = statSdBytes = statSdUs = 0;
+}
+
+void ReadFace::metricsId(char* out, const size_t outSize) const {
+  if (!out || outSize < 9) {
+    return;
+  }
+  uint32_t h = 2166136261u;
+  for (const unsigned char* p = reinterpret_cast<const unsigned char*>(filepath); *p; ++p) {
+    h ^= *p;
+    h *= 16777619u;
+  }
+  if (faceIndex_ > 0) {
+    h ^= static_cast<uint32_t>(faceIndex_) * 0x9E3779B9u;
+  }
+  snprintf(out, outSize, "%08lx", static_cast<unsigned long>(h));
 }
 
 void ReadFace::releaseFile() {
@@ -435,7 +360,7 @@ int ReadFace::loadResident() {
   if (!fileBytes) {
     return 0;
   }
-  if (!readFully(file, 0, fileBytes, fileSize)) {
+  if (!ttc::readExact(file, 0, fileBytes, fileSize)) {
     freeBytes();
     error = "font read";
     return -1;
@@ -444,7 +369,6 @@ int ReadFace::loadResident() {
   spans[0].cacheOff = 0;
   spans[0].len = fileSize;
   spanCount = 1;
-  cacheBytes = fileSize;
   releaseFile();
   return 1;
 }
@@ -463,19 +387,19 @@ bool ReadFace::loadTableCache() {
     return true;
   }
   uint8_t sh[12]{};
-  if (!readFully(file, sfnt, sh, sizeof(sh))) {
+  if (!ttc::readExact(file, sfnt, sh, sizeof(sh))) {
     return true;
   }
-  uint16_t nTables = be16at(sh + 4);
-  if (nTables > kMaxSfntTables) {
-    nTables = kMaxSfntTables;
+  uint16_t nTables = ttc::be16(sh + 4);
+  if (nTables > ttc::kMaxSfntTables) {
+    nTables = ttc::kMaxSfntTables;
   }
   const uint32_t dirLen = 12u + static_cast<uint32_t>(nTables) * 16u;
   if (dirLen > fileSize - sfnt) {
     return true;
   }
-  uint8_t dir[12 + kMaxSfntTables * 16];
-  if (!readFully(file, sfnt, dir, dirLen)) {
+  uint8_t dir[12 + ttc::kMaxSfntTables * 16];
+  if (!ttc::readExact(file, sfnt, dir, dirLen)) {
     return true;
   }
 
@@ -486,13 +410,13 @@ bool ReadFace::loadTableCache() {
     int rank = 100;
     bool keep = false;
   };
-  Rec recs[kMaxSfntTables];
+  Rec recs[ttc::kMaxSfntTables];
   int nRec = 0;
   for (uint16_t i = 0; i < nTables; ++i) {
     const uint8_t* rec = dir + 12 + static_cast<uint32_t>(i) * 16;
-    const uint32_t tag = be32at(rec);
-    const uint32_t off = be32at(rec + 8);
-    const uint32_t len = be32at(rec + 12);
+    const uint32_t tag = ttc::be32(rec);
+    const uint32_t off = ttc::be32(rec + 8);
+    const uint32_t len = ttc::be32(rec + 12);
     if (skipTable(tag) || len == 0 || len > kCacheBudget || off > fileSize || len > fileSize - off) {
       continue;
     }
@@ -510,7 +434,7 @@ bool ReadFace::loadTableCache() {
   const bool keepDir = dirLen > 0 && dirLen <= kCacheBudget && sfnt <= fileSize && dirLen <= fileSize - sfnt;
   const uint32_t headLen = sfnt == 0 ? 0 : (sfnt < 16 ? sfnt : 16);
   auto buildSpans = [&](Range* out, int& nOut) {
-    Range raw[kMaxSfntTables + 2];
+    Range raw[ttc::kMaxSfntTables + 2];
     int nRaw = 0;
     if (headLen > 0) {
       raw[nRaw++] = Range{0, headLen};
@@ -549,7 +473,7 @@ bool ReadFace::loadTableCache() {
   };
 
   uint32_t used = (headLen > 0 ? headLen : 0) + (keepDir ? dirLen : 0);
-  int order[kMaxSfntTables];
+  int order[ttc::kMaxSfntTables];
   for (int i = 0; i < nRec; ++i) {
     order[i] = i;
   }
@@ -589,7 +513,7 @@ bool ReadFace::loadTableCache() {
     return true;
   };
 
-  Range merged[kMaxSfntTables + 2];
+  Range merged[ttc::kMaxSfntTables + 2];
   int nMerged = 0;
   uint32_t total = 0;
   buildSpans(merged, nMerged);
@@ -623,7 +547,7 @@ bool ReadFace::loadTableCache() {
   }
   uint32_t cursor = 0;
   for (int i = 0; i < nMerged; ++i) {
-    if (!readFully(file, merged[i].off, fileBytes + cursor, merged[i].len)) {
+    if (!ttc::readExact(file, merged[i].off, fileBytes + cursor, merged[i].len)) {
       freeBytes();
       return true;
     }
@@ -633,8 +557,7 @@ bool ReadFace::loadTableCache() {
     ++spanCount;
     cursor += merged[i].len;
   }
-  cacheBytes = total;
-  LOG_INF("FONT", "Cached %u KB of font tables in %u spans", static_cast<unsigned>(cacheBytes / 1024), spanCount);
+  LOG_INF("FONT", "Cached %u KB of font tables in %u spans", static_cast<unsigned>(total / 1024), spanCount);
   return true;
 }
 
@@ -658,7 +581,6 @@ const uint8_t* ReadFace::cachedRange(const uint32_t off, const uint32_t n) const
 void ReadFace::freeBytes() {
   fiFontFree(fileBytes);
   fileBytes = nullptr;
-  cacheBytes = 0;
   spanCount = 0;
 }
 
@@ -666,7 +588,6 @@ bool ReadFace::initFaces() {
   lastOpenOom = false;
   freeink::font::FtFont::RenderOptions options;
   options.hinting = freeink::font::FtFont::HintingMode::Auto;
-  options.monochrome = false;
   options.stemDarkening = true;
   auto openFace = [&](freeink::font::FtFont& face, const uint16_t px) {
     const bool useStream = streamed || ttcHeaderLen > 0;
@@ -677,8 +598,6 @@ bool ReadFace::initFaces() {
       return false;
     }
     face.setRenderOptions(options);
-    face.setGposByteBudget(0);
-    face.setGsubByteBudget(0);
     return true;
   };
   auto noteOom = [&](const freeink::font::FtFont& face) {
@@ -737,13 +656,6 @@ uint16_t ReadFace::glyphId(const uint32_t cp) const {
     return 0xFFFF;
   }
   return static_cast<uint16_t>(id);
-}
-
-uint16_t ReadFace::rubySlot(const uint16_t bodyId) const {
-  if (!wantRuby || !facesReady || bodyId == 0xFFFF) {
-    return 0xFFFF;
-  }
-  return bodyId;
 }
 
 bool ReadFace::allocTable(Lru& t, const uint16_t cap, const uint16_t stride) {
@@ -815,7 +727,6 @@ bool ReadFace::rasterizeSlot(const uint16_t bodyId, const bool ruby, uint8_t* de
   }
   freeink::font::FtFont::RenderOptions options;
   options.hinting = freeink::font::FtFont::HintingMode::Auto;
-  options.monochrome = false;
   options.stemDarkening = true;
   options.embolden26_6 = bold ? static_cast<int32_t>(em) * 4 : 0;
   face.setRenderOptions(options);
@@ -897,7 +808,6 @@ ReadFace::CacheStats ReadFace::cacheStats() const {
   s.hits = statHit;
   s.misses = statMiss;
   s.rejected = statFf;
-  s.blocked = statBlocked;
   s.sdReads = statSdReads;
   s.sdBytes = statSdBytes;
   s.sdUs = statSdUs;
@@ -929,10 +839,6 @@ const uint8_t* ReadFace::cacheIn(Lru& t, const uint16_t bodyId, const bool ruby,
       oldest = t.entries[i].recency;
       victim = i;
     }
-  }
-  if (!allowSdReads && streamed) {
-    ++statBlocked;
-    return nullptr;
   }
   ++statMiss;
   uint16_t slot = victim;
@@ -984,7 +890,7 @@ void ReadFace::prewarm(const uint16_t* bodyIds, const uint16_t count, const bool
     }
   }
   for (uint16_t i = 0; i < n; ++i) {
-    if (ruby && rubySlot(order[i]) == 0xFFFF) {
+    if (ruby && (!wantRuby || !facesReady || order[i] == 0xFFFF)) {
       continue;
     }
     const Lru& table = ruby ? rubyLru : bodyLru;
@@ -1005,8 +911,7 @@ void ReadFace::prewarm(const uint16_t* bodyIds, const uint16_t count, const bool
   LOG_INF("FONT", "prewarm %s n=%u hit=%u miss=%u %lums", ruby ? "ruby" : "body", n, hits, misses, millis() - t0);
 }
 
-bool ReadFace::blit(Gfx& gfx, const int x, const int y, const uint16_t bodyId, const bool ruby, const bool rotate90,
-                   const uint8_t style) {
+bool ReadFace::blit(Gfx& gfx, const int x, const int y, const uint16_t bodyId, const bool ruby, const uint8_t style) {
   const uint8_t* slot = cacheSlot(bodyId, ruby, style);
   if (!slot) {
     return false;
@@ -1023,19 +928,6 @@ bool ReadFace::blit(Gfx& gfx, const int x, const int y, const uint16_t bodyId, c
   const int pw = gfx.fbWidth();
   const int ph = gfx.fbHeight();
   const int rowBytes = static_cast<int>(rowBytesOf(em));
-
-  if (rotate90) {
-    uint8_t mask[8];
-    for (int gy = 0; gy < em; ++gy) {
-      const int phyY = ph - x - em + gy;
-      if (phyY < 0 || phyY >= ph) {
-        continue;
-      }
-      fillRowMask(mask, slot + gy * rowBytes, em, rowBytes);
-      paintRowBits(fb + phyY * stride, pw, y, mask, em, true);
-    }
-    return true;
-  }
 
   for (int gy = 0; gy < em; ++gy) {
     const int phyX = y + gy;
@@ -1063,7 +955,7 @@ bool ReadFace::blit(Gfx& gfx, const int x, const int y, const uint16_t bodyId, c
   return true;
 }
 
-bool ReadFace::blitBox(Gfx& gfx, const int x, const int y, const uint16_t bodyId, const int size) {
+bool ReadFace::blitBox(Gfx& gfx, const int x, const int y, const uint16_t bodyId, const int size, const bool black) {
   if (size <= 0) {
     return false;
   }
@@ -1076,48 +968,13 @@ bool ReadFace::blitBox(Gfx& gfx, const int x, const int y, const uint16_t bodyId
     return false;
   }
   if (size == static_cast<int>(em)) {
-    return blit(gfx, x, y, bodyId, false, false);
-  }
-  for (int dy = 0; dy < size; ++dy) {
-    const int y0 = dy * static_cast<int>(em) / size;
-    const int y1 = (dy + 1) * static_cast<int>(em) / size;
-    for (int dx = 0; dx < size; ++dx) {
-      const int x0 = dx * static_cast<int>(em) / size;
-      const int x1 = (dx + 1) * static_cast<int>(em) / size;
-      bool ink = false;
-      for (int sy = y0; sy < y1 && !ink; ++sy) {
-        for (int sx = x0; sx < x1; ++sx) {
-          if (pixelAt(slot, em, sx, sy) != 0) {
-            ink = true;
-            break;
-          }
-        }
-      }
-      if (ink) {
-        gfx.drawPixel(x + dx, y + dy, true);
-      }
+    if (black) {
+      return blit(gfx, x, y, bodyId, false);
     }
-  }
-  return true;
-}
-
-bool ReadFace::blitUi(Gfx& gfx, const int x, const int y, const uint16_t bodyId, const int size, const bool black) {
-  if (size <= 0) {
-    return false;
-  }
-  const uint8_t* slot = cacheSlot(bodyId, false);
-  if (!slot) {
-    return false;
-  }
-  const uint8_t em = emPx_;
-  if (em == 0) {
-    return false;
-  }
-  if (size == static_cast<int>(em)) {
     for (int gy = 0; gy < em; ++gy) {
       for (int gx = 0; gx < em; ++gx) {
         if (pixelAt(slot, em, gx, gy) != 0) {
-          gfx.drawPixel(x + gx, y + gy, black);
+          gfx.drawPixel(x + gx, y + gy, false);
         }
       }
     }
@@ -1147,11 +1004,11 @@ bool ReadFace::blitUi(Gfx& gfx, const int x, const int y, const uint16_t bodyId,
 }
 
 int ReadFace::drawUtf8(Gfx& gfx, const int fontId, const int x, const int y, const char* text, const bool black,
-                      const int maxX) {
+                       const int maxX) {
   if (!text || text[0] == '\0') {
     return 0;
   }
-  const EpdFontFamily* family = gfx.font(fontId);
+  const EpdFont* uiFont = gfx.font(fontId);
   if (!opened) {
     if (maxX <= 0) {
       gfx.drawText(fontId, x, y, text, black);
@@ -1165,12 +1022,12 @@ int ReadFace::drawUtf8(Gfx& gfx, const int fontId, const int x, const int y, con
         continue;
       }
       int est = 0;
-      if (family && family->hasCodepoint(cp)) {
-        const EpdGlyph* g = family->getGlyph(cp);
+      if (uiFont && uiFont->hasCodepoint(cp)) {
+        const EpdGlyph* g = uiFont->getGlyph(cp);
         est = g ? fp4::toPixel(g->advanceX) : 0;
       } else {
         char u8[5];
-        encodeUtf8Cp(cp, u8);
+        encodeUtf8Null(cp, u8);
         est = gfx.textWidth(fontId, u8);
       }
       if (est > 0 && cursorX + est > maxX) {
@@ -1187,8 +1044,8 @@ int ReadFace::drawUtf8(Gfx& gfx, const int fontId, const int x, const int y, con
     }
     return cursorX - x;
   }
-  const int lineH = family ? family->getData()->advanceY : 16;
-  const int asc = family ? family->getData()->ascender : 12;
+  const int lineH = uiFont ? uiFont->data->advanceY : 16;
+  const int asc = uiFont ? uiFont->data->ascender : 12;
   int cell = asc > 0 ? asc : lineH;
   if (emPx_ > 0 && emPx_ < cell) {
     cell = emPx_;
@@ -1201,8 +1058,8 @@ int ReadFace::drawUtf8(Gfx& gfx, const int fontId, const int x, const int y, con
     if (utf8IsCombiningMark(cp)) {
       continue;
     }
-    if (family && family->hasCodepoint(cp)) {
-      const EpdGlyph* g = family->getGlyph(cp);
+    if (uiFont && uiFont->hasCodepoint(cp)) {
+      const EpdGlyph* g = uiFont->getGlyph(cp);
       const int adv = g ? fp4::toPixel(g->advanceX) : 0;
       if (adv <= 0) {
         continue;
@@ -1219,13 +1076,13 @@ int ReadFace::drawUtf8(Gfx& gfx, const int fontId, const int x, const int y, con
       if (maxX > 0 && cursorX + cell > maxX) {
         break;
       }
-      blitUi(gfx, cursorX, cjkY, id, cell, black);
+      blitBox(gfx, cursorX, cjkY, id, cell, black);
       cursorX += cell;
       continue;
     }
     if (maxX > 0) {
       char u8[5];
-      encodeUtf8Cp(cp, u8);
+      encodeUtf8Null(cp, u8);
       const int w = gfx.textWidth(fontId, u8);
       if (w > 0 && cursorX + w > maxX) {
         break;
@@ -1285,13 +1142,6 @@ struct GsubView {
     return true;
   }
 };
-
-uint32_t be32(const uint8_t* p) {
-  return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
-         (static_cast<uint32_t>(p[2]) << 8) | p[3];
-}
-
-uint16_t be16(const uint8_t* p) { return static_cast<uint16_t>((p[0] << 8) | p[1]); }
 
 int cmpVertPair(const void* a, const void* b) {
   const uint16_t fa = static_cast<const VertPair*>(a)->from;
@@ -1656,22 +1506,22 @@ void ReadFace::loadVert() {
   }
   uint32_t sfnt = 0;
   if (hdr[0] == 't' && hdr[1] == 't' && hdr[2] == 'c' && hdr[3] == 'f') {
-    if (be32(hdr + 8) < 1) {
+    if (ttc::be32(hdr + 8) < 1) {
       return;
     }
     uint8_t ent[4]{};
     if (!readFont(12, ent, sizeof(ent))) {
       return;
     }
-    sfnt = be32(ent);
+    sfnt = ttc::be32(ent);
   }
   uint8_t sh[12]{};
   if (!readFont(sfnt, sh, sizeof(sh))) {
     return;
   }
-  uint16_t nTables = be16(sh + 4);
-  if (nTables > 64) {
-    nTables = 64;
+  uint16_t nTables = ttc::be16(sh + 4);
+  if (nTables > ttc::kMaxSfntTables) {
+    nTables = ttc::kMaxSfntTables;
   }
   uint32_t off = 0;
   uint32_t len = 0;
@@ -1682,8 +1532,8 @@ void ReadFace::loadVert() {
       return;
     }
     if (rec[0] == 'G' && rec[1] == 'S' && rec[2] == 'U' && rec[3] == 'B') {
-      off = be32(rec + 8);
-      len = be32(rec + 12);
+      off = ttc::be32(rec + 8);
+      len = ttc::be32(rec + 12);
       found = true;
       break;
     }
@@ -1744,7 +1594,7 @@ int16_t ReadFace::advancePx(const uint32_t cp, const int px) {
   if (size > 255) {
     size = 255;
   }
-  return bodyFace.advance(cp, static_cast<uint16_t>(size), 0);
+  return bodyFace.advance(cp, static_cast<uint16_t>(size));
 }
 
 bool ReadFace::blitCell(Gfx& gfx, const int x, const int y, const int cellW, const int cellH, const uint16_t bodyId,
@@ -1769,12 +1619,11 @@ bool ReadFace::blitCell(Gfx& gfx, const int x, const int y, const int cellW, con
   }
   // A full em keeps the centered cache, including a separate bold entry.
   if (!slide && !rotate90 && px == static_cast<int>(emPx_) && cellW == px && cellH == px) {
-    return blit(gfx, x, y, gid, false, false, bold ? 1 : 0);
+    return blit(gfx, x, y, gid, false, bold ? 1 : 0);
   }
 
   freeink::font::FtFont::RenderOptions options;
   options.hinting = freeink::font::FtFont::HintingMode::Auto;
-  options.monochrome = false;
   options.stemDarkening = true;
   options.embolden26_6 = bold ? px * 4 : 0;
   bodyFace.setRenderOptions(options);

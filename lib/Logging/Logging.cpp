@@ -59,7 +59,7 @@ void writeUsbSerial(const char* data, const size_t len) {
 
 void setLogSink(LogSinkFn fn) { logSink = fn; }
 
-void addToLogRingBuffer(const char* message) {
+static void addToLogRingBuffer(const char* message) {
   portENTER_CRITICAL(&logMux);
   if (rtcLogMagic != LOG_RTC_MAGIC || logHead >= MAX_LOG_LINES) {
     memset(logMessages, 0, sizeof(logMessages));

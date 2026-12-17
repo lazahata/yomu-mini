@@ -1,5 +1,7 @@
 #include "HtmlSax.h"
 
+#include <Utf8.h>
+
 #include <cstring>
 
 namespace ts {
@@ -313,21 +315,10 @@ bool HtmlSax::parseText() {
         if (cp == 0 || (cp >= 0xD800u && cp <= 0xDFFFu) || cp > 0x10FFFFu) {
           return;
         }
-        if (cp < 0x80u) {
-          text[ntext++] = static_cast<char>(cp);
-        } else if (cp < 0x800u) {
-          text[ntext++] = static_cast<char>(0xC0u | (cp >> 6));
-          text[ntext++] = static_cast<char>(0x80u | (cp & 0x3Fu));
-        } else if (cp < 0x10000u) {
-          text[ntext++] = static_cast<char>(0xE0u | (cp >> 12));
-          text[ntext++] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
-          text[ntext++] = static_cast<char>(0x80u | (cp & 0x3Fu));
-        } else {
-          text[ntext++] = static_cast<char>(0xF0u | (cp >> 18));
-          text[ntext++] = static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
-          text[ntext++] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
-          text[ntext++] = static_cast<char>(0x80u | (cp & 0x3Fu));
-        }
+        char tmp[4];
+        const size_t n = utf8EncodeCodepoint(cp, tmp);
+        memcpy(text + ntext, tmp, n);
+        ntext += n;
       };
       // Peek ahead for a complete &...; entity before consuming anything past '&'.
       char ent[12];

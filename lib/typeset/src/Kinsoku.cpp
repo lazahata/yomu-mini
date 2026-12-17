@@ -16,14 +16,8 @@ constexpr uint32_t kNotStart[] = {
     0xFF01, 0xFF09, 0xFF0C, 0xFF0E, 0xFF1A, 0xFF1B, 0xFF1F, 0xFF3D, 0xFF5D,
 };
 
-constexpr uint32_t kNotEnd[] = {
-    0x3008, 0x300A, 0x300C, 0x300E,                                  // 〈《「『
-    0x3010, 0x3014, 0x3016, 0x3018, 0x301A,                          // 【〔〖〘〚
-    0xFF08, 0xFF3B, 0xFF5B,                                          // （［｛
-};
-
-// Opening brackets carry their aki before the ink. Closing brackets carry it
-// after. 。、 are not brackets: 。」 stays packed.
+// Opening brackets carry their aki before the ink and cannot end a column.
+// Closing brackets carry it after. 。、 are not brackets: 。」 stays packed.
 constexpr uint32_t kOpeningBracket[] = {
     0x3008, 0x300A, 0x300C, 0x300E,              // 〈《「『
     0x3010, 0x3014, 0x3016, 0x3018, 0x301A,      // 【〔〖〘〚
@@ -74,7 +68,7 @@ bool kinsokuCanStartColumn(const uint32_t cp) {
 }
 
 bool kinsokuCanEndColumn(const uint32_t cp) {
-  return !containsSorted(kNotEnd, sizeof(kNotEnd) / sizeof(kNotEnd[0]), cp);
+  return !containsSorted(kOpeningBracket, sizeof(kOpeningBracket) / sizeof(kOpeningBracket[0]), cp);
 }
 
 bool kinsokuHangs(const uint32_t cp) {

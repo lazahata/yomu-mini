@@ -8,7 +8,7 @@
 
 #include "app/Settings.h"
 
-namespace fontfile {
+namespace {
 
 bool equalsI(const char* s, const char* lowerLit, const size_t len) {
   for (size_t i = 0; i < len; ++i) {
@@ -52,7 +52,7 @@ bool stripDuplicateExt(char* name) {
   return false;
 }
 
-}  // namespace fontfile
+}  // namespace
 
 void ReadingFont::migrate() {
   Storage.ensureDirectoryExists(Settings::kDir);
@@ -71,11 +71,11 @@ bool ReadingFont::isFontFilename(const char* name) {
     return false;
   }
   const size_t n = strlen(name);
-  if (n > kMaxFileName || !fontfile::fontExt(name)) {
+  if (n > kMaxFileName || !fontExt(name)) {
     return false;
   }
   for (size_t i = 0; i < n; ++i) {
-    if (fontfile::illegalFatChar(name[i])) {
+    if (illegalFatChar(name[i])) {
       return false;
     }
   }
@@ -94,7 +94,7 @@ bool ReadingFont::copyFilename(char* out, const size_t outSize, const char* name
   const char* base = slash ? slash + 1 : name;
   snprintf(out, outSize, "%s", base);
   // A save panel that appends the extension again yields "Face.ttf.ttf".
-  fontfile::stripDuplicateExt(out);
+  stripDuplicateExt(out);
   if (!isFontFilename(out)) {
     out[0] = '\0';
     return false;
@@ -124,8 +124,6 @@ bool ReadingFont::activePath(char* out, const size_t outSize) {
   return false;
 }
 
-uint8_t ReadingFont::activeFaceIndex() { return settings.fontFaceIndex; }
-
 bool ReadingFont::setActive(const char* filename, const uint8_t faceIndex) {
   char name[kMaxFileName + 1];
   if (!copyFilename(name, sizeof(name), filename)) {
@@ -144,7 +142,7 @@ bool ReadingFont::setActive(const char* filename, const uint8_t faceIndex) {
   return true;
 }
 
-bool ReadingFont::loadUi(BookFace& font) {
+bool ReadingFont::loadUi(ReadFace& font) {
   char path[192];
   if (!activePath(path, sizeof(path))) {
     return false;

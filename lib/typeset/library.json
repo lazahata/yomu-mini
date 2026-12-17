@@ -2,8 +2,7 @@
   "name": "typeset",
   "version": "0.1.0",
   "dependencies": {
-    "ingest": "*",
-    "Logging": "*"
+    "ingest": "*"
   },
   "build": {
     "srcDir": "src"

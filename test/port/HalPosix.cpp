@@ -1,7 +1,5 @@
-#include <BoardConfig.h>
 #include <HalStorage.h>
 
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -64,13 +62,6 @@ FILE* open_mapped(const char* path, int writable, int trunc) {
 }
 
 }  // namespace
-
-BoardConfig BoardConfig::ACTIVE = {800, 480};
-
-extern "C" void ts_board_set(int page_w, int page_h) {
-  BoardConfig::ACTIVE.displayHeight = page_w;
-  BoardConfig::ACTIVE.displayWidth = page_h;
-}
 
 extern "C" void ts_hal_set_root(const char* home) {
   if (!home || !home[0]) {
@@ -212,39 +203,6 @@ bool HalStorage::remove(const char* path) {
   char mapped[512];
   map_path(mapped, sizeof(mapped), path);
   return unlink(mapped) == 0 || errno == ENOENT;
-}
-
-bool HalStorage::removePrefix(const char* dir, const char* prefix) {
-  char mapped[512];
-  if (!dir || !dir[0] || !prefix || !prefix[0]) {
-    return false;
-  }
-  map_path(mapped, sizeof(mapped), dir);
-  DIR* d = opendir(mapped);
-  if (!d) {
-    return errno == ENOENT;
-  }
-  const size_t plen = strlen(prefix);
-  for (struct dirent* ent = readdir(d); ent != nullptr; ent = readdir(d)) {
-    if (strncmp(ent->d_name, prefix, plen) != 0) {
-      continue;
-    }
-    char child[768];
-    const int n = snprintf(child, sizeof(child), "%s/%s", dir, ent->d_name);
-    if (n > 0 && static_cast<size_t>(n) < sizeof(child)) {
-      this->remove(child);
-    }
-  }
-  closedir(d);
-  return true;
-}
-
-bool HalStorage::ensureDirectoryExists(const char* path) {
-  char mapped[512];
-  map_path(mapped, sizeof(mapped), path);
-  mkdir_p(mapped);
-  struct stat st;
-  return stat(mapped, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 bool HalStorage::recoverCard(uint8_t* errorBefore) {

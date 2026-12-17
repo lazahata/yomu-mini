@@ -1,7 +1,8 @@
 #pragma once
 
 #include <Gfx.h>
-#include <BookFace.h>
+#include <ReadFace.h>
+#include <Utf8.h>
 
 #include "ui/fontIds.h"
 
@@ -46,7 +47,7 @@ inline void drawMenuRow(Gfx& gfx, const int y, const int rowH, const char* label
 }
 
 inline void drawRow(Gfx& gfx, const int y, const int rowH, const char* label, const bool selected,
-                    BookFace* cjk = nullptr) {
+                    ReadFace* cjk = nullptr) {
   if (selected) {
     gfx.fillRect(8, y - 2, gfx.width() - 16, rowH, true);
   }
@@ -54,6 +55,22 @@ inline void drawRow(Gfx& gfx, const int y, const int rowH, const char* label, co
     cjk->drawUtf8(gfx, FONT_UI, 16, y, label, !selected, gfx.width() - 16);
   } else {
     gfx.drawText(FONT_UI, 16, y, label, !selected);
+  }
+}
+
+inline void collectCjkGlyphs(const Gfx& gfx, const ReadFace& cjk, const char* text, uint16_t* ids, uint16_t& count,
+                             const uint16_t cap) {
+  const EpdFont* ui = gfx.font(FONT_UI);
+  const unsigned char* p = reinterpret_cast<const unsigned char*>(text);
+  uint32_t cp = 0;
+  while ((cp = utf8NextCodepoint(&p)) && count < cap) {
+    if (ui && ui->hasCodepoint(cp)) {
+      continue;
+    }
+    const uint16_t id = cjk.glyphId(cp);
+    if (id != 0xFFFF) {
+      ids[count++] = id;
+    }
   }
 }
 

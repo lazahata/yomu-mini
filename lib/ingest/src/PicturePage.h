@@ -24,7 +24,7 @@ class PictureWriter {
   PictureWriter(const PictureWriter&) = delete;
   PictureWriter& operator=(const PictureWriter&) = delete;
 
-  // `append` keeps ids already stored in a PIC2 file of the same portrait size.
+  // `append` keeps ids already stored in a PIC3 file of the same portrait size.
   bool begin(const char* path, uint16_t pageW, uint16_t pageH, bool append = false);
   void end();
   bool ready() const { return out.isOpen() && pageW > 0; }

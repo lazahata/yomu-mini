@@ -24,7 +24,6 @@ class SDCardManager {
   bool freeBytes(uint64_t* out);
   bool recoverCard(uint8_t* errorBefore);
 
-  size_t readFileToBuffer(const char* path, char* buffer, size_t bufferSize, size_t maxBytes = 0);
   bool ensureDirectoryExists(const char* path);
 
   FsFile open(const char* path, const oflag_t oflag = O_RDONLY) { return _vol.open(path, oflag); }
@@ -38,15 +37,11 @@ class SDCardManager {
   bool openFileForRead(const char* moduleName, const std::string& path, FsFile& file);
   bool openFileForWrite(const char* moduleName, const char* path, FsFile& file);
   bool openFileForWrite(const char* moduleName, const std::string& path, FsFile& file);
-  bool removeDir(const char* path);
 
   static SDCardManager& getInstance() { return instance; }
 
  private:
   static SDCardManager instance;
-  static constexpr int kMaxRemoveDirDepth = 16;
-
-  bool removeDirDepth(const char* path, int depth);
 
   bool initialized = false;
 

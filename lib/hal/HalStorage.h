@@ -16,7 +16,6 @@ class HalStorage {
   HalStorage();
   bool begin();
   bool ready() const;
-  size_t readFileToBuffer(const char* path, char* buffer, size_t bufferSize, size_t maxBytes = 0);
   bool ensureDirectoryExists(const char* path);
 
   HalFile open(const char* path, const oflag_t oflag = O_RDONLY);
@@ -32,7 +31,6 @@ class HalStorage {
   bool openFileForRead(const char* moduleName, const std::string& path, HalFile& file);
   bool openFileForWrite(const char* moduleName, const char* path, HalFile& file);
   bool openFileForWrite(const char* moduleName, const std::string& path, HalFile& file);
-  bool removeDir(const char* path);
 
   static HalStorage& getInstance() { return instance; }
 
@@ -65,14 +63,11 @@ class HalFile {
   bool sync();
   static constexpr size_t kMaxNameBytes = 768;
   size_t getName(char* name, size_t len);
-  size_t size();
   size_t fileSize();
   uint64_t fileSize64();
   bool seek(size_t pos);
   bool seek64(uint64_t pos);
   bool probeContiguous();
-  bool getPos(uint64_t* position, uint32_t* cluster);
-  void setPos(uint64_t position, uint32_t cluster);
   bool seekCur(int64_t offset);
   bool seekSet(size_t offset);
   bool preAllocate(uint64_t length);
@@ -80,14 +75,10 @@ class HalFile {
   int available() const;
   size_t position() const;
   int read(void* buf, size_t count);
-  int read();
   size_t write(const uint8_t* buf, size_t count);
   size_t write(const void* buf, size_t count);
-  size_t write(uint8_t b);
   void clearWriteError();
-  bool rename(const char* newPath);
   bool isDirectory() const;
-  void rewindDirectory();
   bool close();
   HalFile openNextFile();
   bool isOpen() const;

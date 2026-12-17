@@ -3,8 +3,6 @@ Copied files retain their original copyright.
 - lib/hal, lib/Logging, lib/Memory/Memory.h, lib/Utf8, and lib/EpdFont
   (except builtinFonts/all.h) come from CrossPoint Reader, MIT License,
   Copyright (c) 2025 Dave Allie.
-- lib/ingest/src/puff.c and puff.h are from zlib contrib/puff,
-  Copyright (C) 2002-2013 Mark Adler. Altered to inflate from a refill callback.
 - Ubuntu font binaries under lib/EpdFont/builtinFonts/ are generated from
   Ubuntu (UFL) and Noto (OFL) sources, same as in the CrossPoint tree.
 - jp_12 is generated from Noto Sans JP Medium (SIL Open Font License 1.1),
@@ -14,7 +12,6 @@ Copied files retain their original copyright.
   FreeInk SDK (MIT License).
 - lib/FreeInkFont/third_party/freetype is FreeType (FreeType License / GPLv2;
   see FTL.TXT and LICENSE.TXT in that directory).
-- lib/FreeInkFont/third_party/stb is stb_truetype (MIT / Public Domain).
 - lib/ingest/third_party/tjpgd is TJpgDec by ChaN (BSD-style license).
 - lib/ingest/third_party/pngle is pngle (MIT License; see LICENSE).
 - lib/Miniz is miniz (MIT License; see LICENSE).

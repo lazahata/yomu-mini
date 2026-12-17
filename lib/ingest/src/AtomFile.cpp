@@ -2,12 +2,9 @@
 
 #include <Logging.h>
 
-#include <cstring>
-
 namespace ts {
 namespace {
 
-bool writeU8(HalFile& f, const uint8_t v) { return f.write(&v, 1) == 1; }
 bool writeU32(HalFile& f, const uint32_t v) {
   const uint8_t b[4] = {static_cast<uint8_t>(v), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v >> 16),
                         static_cast<uint8_t>(v >> 24)};
@@ -66,7 +63,7 @@ bool AtomWriter::open(const char* path) {
       return false;
     }
   }
-  // IRAE. A mismatch rebuilds the file so bold, size, 囲み罫, gray, border width, and side mask are parsed again.
+  // IRAF. A mismatch rebuilds the file so bold, size, 囲み罫, gray, border width, and side mask are parsed again.
   if (!writeU32(file, kAtomMagic)) {
     close();
     return false;

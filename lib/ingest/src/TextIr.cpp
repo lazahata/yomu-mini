@@ -189,14 +189,6 @@ void Utf8AtomReader::bind(HalFile* f) {
   resetParse();
 }
 
-void Utf8AtomReader::seek(const uint32_t byteOffset) {
-  pos = byteOffset;
-  resetParse();
-  if (file) {
-    file->seekSet(byteOffset);
-  }
-}
-
 void Utf8AtomReader::resetParse() {
   eof = false;
   unreadByte = -1;

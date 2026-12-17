@@ -11,16 +11,13 @@ uint8_t* block = nullptr;
 size_t capacity = 0;
 
 constexpr size_t kGrowthBlock = 4096;
-// Packed page header the old XTCH blit reserved in front of the bitmap.
-// 4 KiB rounding means dropping these 22 bytes can shrink the hole by a block.
-constexpr size_t kHeaderSlack = 22;
 
 size_t roundUp(const size_t size) { return (size + (kGrowthBlock - 1)) & ~(kGrowthBlock - 1); }
 
 size_t bytesFor(const uint16_t width, const uint16_t height) {
-  const size_t colBytes = (static_cast<size_t>(height) + 7) / 8;
-  const size_t bitmap = colBytes * static_cast<size_t>(width) * 2;
-  return roundUp(bitmap + kHeaderSlack);
+  // 1-bit PIC3 page bitmap: ceil(width/8) * height (48 KB for 480x800).
+  const size_t rowBytes = (static_cast<size_t>(width) + 7) / 8;
+  return roundUp(rowBytes * static_cast<size_t>(height));
 }
 
 void logHeap(const char* what) {
@@ -38,7 +35,7 @@ bool ScratchHeap::reserve(const uint16_t width, const uint16_t height) {
   if (block != nullptr && capacity >= need) {
     return true;
   }
-  // Prefer PSRAM so the 98 KB picture scratch buffer costs zero internal DRAM.
+  // Prefer PSRAM so the 48 KB 1-bit picture scratch buffer costs zero internal DRAM.
   uint8_t* next = static_cast<uint8_t*>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!next) {
     next = static_cast<uint8_t*>(malloc(need));

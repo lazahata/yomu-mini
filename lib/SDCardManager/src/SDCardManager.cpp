@@ -2,7 +2,6 @@
 
 #include <Logging.h>
 
-#include <algorithm>
 #include <new>
 
 #include "SdmmcBlockDevice.h"
@@ -39,40 +38,6 @@ bool SDCardManager::begin() {
   LOG_INF("SD", "SDMMC card mounted");
   initialized = true;
   return true;
-}
-
-size_t SDCardManager::readFileToBuffer(const char* path, char* buffer, const size_t bufferSize,
-                                       const size_t maxBytes) {
-  if (!buffer || bufferSize == 0) return 0;
-  if (!initialized) {
-    LOG_ERR("SD", "not initialized; cannot read file");
-    buffer[0] = '\0';
-    return 0;
-  }
-
-  FsFile f;
-  if (!openFileForRead("SD", path, f)) {
-    buffer[0] = '\0';
-    return 0;
-  }
-
-  const size_t maxToRead = (maxBytes == 0) ? (bufferSize - 1) : std::min(maxBytes, bufferSize - 1);
-  size_t total = 0;
-  while (f.available() && total < maxToRead) {
-    constexpr size_t chunk = 64;
-    const size_t want = maxToRead - total;
-    const size_t readLen = (want < chunk) ? want : chunk;
-    const int r = f.read(buffer + total, readLen);
-    if (r > 0) {
-      total += static_cast<size_t>(r);
-    } else {
-      break;
-    }
-  }
-
-  buffer[total] = '\0';
-  f.close();
-  return total;
 }
 
 bool SDCardManager::ensureDirectoryExists(const char* path) {
@@ -140,47 +105,4 @@ bool SDCardManager::recoverCard(uint8_t* errorBefore) {
     *errorBefore = 0;
   }
   return true;
-}
-
-bool SDCardManager::removeDir(const char* path) { return removeDirDepth(path, 0); }
-
-bool SDCardManager::removeDirDepth(const char* path, const int depth) {
-  if (!path || depth > kMaxRemoveDirDepth) {
-    LOG_ERR("SD", "removeDir depth limit exceeded: %s", path ? path : "");
-    return false;
-  }
-  auto dir = _vol.open(path);
-  if (!dir || !dir.isDirectory()) {
-    dir.close();
-    return false;
-  }
-
-  auto file = dir.openNextFile();
-  char name[256];
-  while (file) {
-    std::string filePath = path;
-    if (filePath.empty() || filePath.back() != '/') {
-      filePath += '/';
-    }
-    file.getName(name, sizeof(name));
-    const bool isDir = file.isDirectory();
-    file.close();
-    filePath += name;
-
-    if (isDir) {
-      if (!removeDirDepth(filePath.c_str(), depth + 1)) {
-        dir.close();
-        return false;
-      }
-    } else {
-      if (!_vol.remove(filePath.c_str())) {
-        dir.close();
-        return false;
-      }
-    }
-    file = dir.openNextFile();
-  }
-
-  dir.close();
-  return _vol.rmdir(path);
 }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <BookFace.h>
+#include <ReadFace.h>
 
 #include <cstddef>
 
@@ -17,10 +17,9 @@ bool isFontFilename(const char* name);
 bool copyFilename(char* out, size_t outSize, const char* name);
 void makePath(char* out, size_t outSize, const char* filename);
 
-// Path BookFace::load understands. False when nothing usable is selected.
+// Path ReadFace::load understands. False when nothing usable is selected.
 bool activePath(char* out, size_t outSize);
-uint8_t activeFaceIndex();
 bool setActive(const char* filename, uint8_t faceIndex = 0);
-bool loadUi(BookFace& font);
+bool loadUi(ReadFace& font);
 
 }  // namespace ReadingFont

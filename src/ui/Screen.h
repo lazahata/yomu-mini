@@ -34,7 +34,6 @@ class Screen {
   // (e.g. jump straight back to the reader, skipping a menu two levels up).
   void finish(int levels = 1);
   void push(std::unique_ptr<Screen> screen);
-  void goHome();
   bool goToReader(const char* path);
   bool goToBrowser();
   bool goToSettings();

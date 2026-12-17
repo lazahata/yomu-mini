@@ -25,23 +25,15 @@ uint8_t MappedInput::map(const Button button) const {
       return HalGPIO::BTN_UP;
     case Button::Down:
       return HalGPIO::BTN_DOWN;
-    case Button::Power:
-      return HalGPIO::BTN_POWER;
-    case Button::PageBack:
-      return HalGPIO::BTN_UP;
-    case Button::PageForward:
-      return HalGPIO::BTN_DOWN;
   }
   return HalGPIO::BTN_CONFIRM;
 }
 
-bool MappedInput::wasPressed(const Button button) const { return gpio.wasPressed(map(button)); }
 bool MappedInput::wasReleased(const Button button) const {
   if (button == Button::Confirm) return confirmLatched;
   if (button == Button::Back) return backLatched;
   return gpio.wasReleased(map(button));
 }
-bool MappedInput::isPressed(const Button button) const { return gpio.isPressed(map(button)); }
 
 void MappedInput::update() {
   gpio.update();
@@ -53,12 +45,10 @@ void MappedInput::update() {
 bool MappedInput::busyWaitPoll(int8_t /*busyPin*/, uint8_t /*busyLevel*/) {
   ::gpio.update();
   power::pollForHold(::gpio);
-  const bool edgeSides = ::gpio.hasEdgeSideButtons();
-  if (::gpio.wasReleased(HalGPIO::BTN_DOWN) || ::gpio.wasReleased(HalGPIO::BTN_RIGHT) ||
-      (edgeSides && ::gpio.wasReleased(HalGPIO::BTN_UP))) {
+  if (::gpio.wasReleased(HalGPIO::BTN_DOWN) || ::gpio.wasReleased(HalGPIO::BTN_RIGHT)) {
     ++pendingForwardTaps;
   }
-  if (::gpio.wasReleased(HalGPIO::BTN_LEFT) || (!edgeSides && ::gpio.wasReleased(HalGPIO::BTN_UP))) {
+  if (::gpio.wasReleased(HalGPIO::BTN_LEFT) || ::gpio.wasReleased(HalGPIO::BTN_UP)) {
     ++pendingBackTaps;
   }
   if (::gpio.wasReleased(HalGPIO::BTN_CONFIRM)) {
@@ -109,10 +99,10 @@ int MappedInput::queuedPageDelta() const {
 
 int MappedInput::consumeNavigationDelta() {
   int delta = 0;
-  if (wasReleased(Button::PageForward) || wasReleased(Button::Right) || wasReleased(Button::Down)) {
+  if (wasReleased(Button::Right) || wasReleased(Button::Down)) {
     ++delta;
   }
-  if (wasReleased(Button::PageBack) || wasReleased(Button::Left) || wasReleased(Button::Up)) {
+  if (wasReleased(Button::Left) || wasReleased(Button::Up)) {
     --delta;
   }
   delta += static_cast<int>(consumePendingForwardTaps());
@@ -122,12 +112,10 @@ int MappedInput::consumeNavigationDelta() {
 
 int MappedInput::consumeReaderPageDelta() {
   int delta = 0;
-  const bool edgeSides = gpio.hasEdgeSideButtons();
-  if (wasReleased(Button::PageForward) || wasReleased(Button::Right) || wasReleased(Button::Down) ||
-      (edgeSides && wasReleased(Button::Up))) {
+  if (wasReleased(Button::Right) || wasReleased(Button::Down)) {
     ++delta;
   }
-  if (wasReleased(Button::Left) || (!edgeSides && wasReleased(Button::Up))) {
+  if (wasReleased(Button::Left) || wasReleased(Button::Up)) {
     --delta;
   }
   // Flick gesture pages forward only, regardless of flick direction.

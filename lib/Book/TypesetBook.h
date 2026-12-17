@@ -1,6 +1,6 @@
 #pragma once
 
-#include <BookFace.h>
+#include <ReadFace.h>
 
 #include <cstdint>
 #include <vector>
@@ -10,7 +10,6 @@
 #include "Epub.h"
 #include "Layout.h"
 #include "Mobi.h"
-#include "TextIr.h"
 
 class Gfx;
 
@@ -27,7 +26,6 @@ class TypesetBook {
             const char* fontPath = nullptr, uint32_t resumePage = 0, uint32_t resumeAtom = 0, int faceIndex = 0,
             uint8_t emPx = ReadFace::kEmPx, uint8_t marginPx = 0);
   void close();
-  bool isOpen() const { return opened; }
 
   // Exact once the book is fully indexed. Until then, an estimate from the
   // atoms and spine items already seen, never below the pages that exist.
@@ -47,12 +45,11 @@ class TypesetBook {
   bool ensureChapter(uint16_t chapterIndex, uint32_t& globalPage, ts::EpubBook::ProgressFn progress = nullptr,
                      void* progressCtx = nullptr);
   const char* title() const { return bookTitle; }
-  const char* path() const { return filepath; }
   const char* lastError() const { return error; }
 
   // Recomputes page ranges for chapters whose atoms are already indexed.
   const std::vector<ts::ChapterInfo>& getChapters();
-  BookFace* cjkFont() { return font.loaded() ? &font : nullptr; }
+  ReadFace* cjkFont() { return font.loaded() ? &font : nullptr; }
 
   bool drawPage(Gfx& gfx, uint32_t pageIndex, int& pagesUntilFullRefresh, int refreshFrequency);
   void prefetchForward(uint32_t fromPageIndex);
@@ -82,8 +79,8 @@ class TypesetBook {
   char atomPath[64]{};
   char picturePath[64]{};
   const char* error = "not open";
-  BookFace font;
-  BookFace gothic;
+  ReadFace font;
+  ReadFace gothic;
   ts::AtomReader atoms;
   ts::PageLayouter layouter;
   ts::LayoutOptions layoutOpt{};

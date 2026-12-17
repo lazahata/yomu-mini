@@ -18,7 +18,6 @@ lib/Gfx               portrait framebuffer + UI text
 lib/ingest            EPUB, MOBI/AZW3, text → Atom IR + 1-bit picture sidecar
 lib/typeset           Kinsoku and page layout (Atom IR → GlyphRuns)
 lib/Book              book session, SD page index, and 1-bit paint
-lib/BookFace          reading face used by books and lists
 lib/ReadFace          TrueType glyphs cached as 1-bit em boxes + TTC collection support
 lib/EpdFont           Ubuntu UI fonts + jp_12 fallback
 lib/FreeInkFont       vendored TrueType/FreeType rasterizer
@@ -58,5 +57,3 @@ git push origin v0.1.0
 ```
 
 GitHub Actions builds `yomu-x4c.bin` and attaches it to a GitHub Release for that tag.
-
-Optional `platformio.local.ini` for a local upload port (gitignored).

@@ -2,10 +2,8 @@
 
 class Gfx;
 
-// Lifetime of a Wi-Fi file-transfer visit. On the ESP32-S3, ScratchHeap's
-// internal DRAM reservation and Wi-Fi/mDNS cannot both live alongside the
-// framebuffer, so this session frees that reservation and restores it by
-// restarting when the visit ends.
+// Lifetime of a Wi-Fi file-transfer visit. Frees ScratchHeap while Wi-Fi/mDNS
+// is active and restarts on exit to return to Home with a clean heap.
 namespace WifiSession {
 
 // Free the reader scratch reservation. Call once when entering the Wi-Fi flow.

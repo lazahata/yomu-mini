@@ -23,12 +23,8 @@ constexpr int kSpecialCols = 5;
 }  // namespace
 
 KeyboardScreen::KeyboardScreen(Gfx& gfx, MappedInput& input, WifiListScreen& parent, const char* title,
-                               const size_t maxLength, const bool passwordMode)
-    : Screen("Keyboard", gfx, input),
-      parent(parent),
-      title(title ? title : ""),
-      maxLength(maxLength),
-      passwordMode(passwordMode) {
+                               const size_t maxLength)
+    : Screen("Keyboard", gfx, input), parent(parent), title(title ? title : ""), maxLength(maxLength) {
   text.reserve(maxLength);
 }
 
@@ -153,13 +149,7 @@ void KeyboardScreen::render() {
   gfx.drawCenteredText(FONT_UI_BOLD, 8, title.c_str());
 
   char field[80];
-  if (passwordMode) {
-    const size_t n = std::min(text.size(), sizeof(field) - 1);
-    memset(field, '*', n);
-    field[n] = '\0';
-  } else {
-    snprintf(field, sizeof(field), "%s", text.c_str());
-  }
+  snprintf(field, sizeof(field), "%s", text.c_str());
   gfx.fillRect(24, 40, gfx.width() - 48, gfx.lineHeight(FONT_UI) + 12, false);
   gfx.drawText(FONT_UI, 32, 48, field[0] != '\0' ? field : "_");
 

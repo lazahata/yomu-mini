@@ -1,6 +1,5 @@
 #pragma once
 
-#include "AtomFile.h"
 #include "HtmlIR.h"
 
 #include <cstdint>
@@ -42,11 +41,8 @@ class MobiBook {
 
   struct TocEntry {
     char title[80]{};
-    char href[96]{};
     uint32_t atomOff = 0xFFFFFFFFu;
     uint16_t spine = 0xFFFFu;
-    char fragment[40]{};
-    uint8_t depth = 0;
   };
   uint16_t tocCount() const { return nToc; }
   const TocEntry& toc(uint16_t i) const { return tocs[i]; }

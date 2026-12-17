@@ -1,6 +1,4 @@
-// c++ -std=c++20 -I lib/typeset/src -I lib/Utf8 \
-//   tools/xgf2/test_htmlir.cpp lib/typeset/src/HtmlSax.cpp lib/typeset/src/HtmlIR.cpp \
-//   lib/typeset/src/FaceCss.cpp lib/Utf8/Utf8.cpp -o /tmp/test_htmlir && /tmp/test_htmlir
+// Host test for HtmlSax / HtmlIR / FaceCss (run via `make test`).
 
 #include "HtmlIR.h"
 

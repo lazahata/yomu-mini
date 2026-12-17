@@ -2,15 +2,13 @@
   "name": "Book",
   "version": "0.1.0",
   "dependencies": {
-    "Miniz": "*",
     "ScratchHeap": "*",
     "ReadFace": "*",
-    "BookFace": "*",
-    "FreeInkFont": "*",
+    "Logging": "*",
     "hal": "*",
     "ingest": "*",
     "typeset": "*",
-    "Gfx": "*",
-    "EpdFont": "*"
+    "Utf8": "*",
+    "Gfx": "*"
   }
 }

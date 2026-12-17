@@ -15,7 +15,6 @@ class KeyboardScreen final : public Screen {
   std::string title;
   std::string text;
   size_t maxLength;
-  bool passwordMode;
 
   bool shifted = false;
   bool symbolsMode = false;
@@ -27,8 +26,7 @@ class KeyboardScreen final : public Screen {
   void activateKey();
 
  public:
-  KeyboardScreen(Gfx& gfx, MappedInput& input, WifiListScreen& parent, const char* title, size_t maxLength,
-                bool passwordMode);
+  KeyboardScreen(Gfx& gfx, MappedInput& input, WifiListScreen& parent, const char* title, size_t maxLength);
   void loop() override;
   void render() override;
 };

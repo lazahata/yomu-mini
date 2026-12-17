@@ -17,7 +17,7 @@ constexpr uint32_t kAtomMagic = 0x46415249u;
 class AtomWriter {
  public:
   bool open(const char* path);
-  // Continue an IRA6 file. Bytes past `keepBytes` are dropped so a torn slice is rewritten.
+  // Continue an IRAF file. Bytes past `keepBytes` are dropped so a torn slice is rewritten.
   bool openAppend(const char* path, uint32_t keepBytes);
   void close();
   bool write(const Atom& a);

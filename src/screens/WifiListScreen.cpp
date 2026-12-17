@@ -37,8 +37,8 @@ void WifiListScreen::onExit() {
 }
 
 bool WifiListScreen::promptPassword() {
-  auto keyboard = makeUniqueNoThrow<KeyboardScreen>(gfx, input, *this, uiText::wifiPassword,
-                                                    WifiCredentialStore::kPasswordLen - 1, /*passwordMode=*/false);
+  auto keyboard =
+      makeUniqueNoThrow<KeyboardScreen>(gfx, input, *this, uiText::wifiPassword, WifiCredentialStore::kPasswordLen - 1);
   if (!keyboard) {
     LOG_ERR("WIFI", "OOM: keyboard");
     return false;

@@ -23,6 +23,20 @@ i2c_master_bus_handle_t s_bus = nullptr;
 DeviceEntry s_devices[kMaxDevices];
 size_t s_deviceCount = 0;
 
+void ensureBus() {
+  if (s_bus) {
+    return;
+  }
+  i2c_master_bus_config_t busCfg{};
+  busCfg.i2c_port = I2C_NUM_0;
+  busCfg.sda_io_num = static_cast<gpio_num_t>(x4c::kI2cSda);
+  busCfg.scl_io_num = static_cast<gpio_num_t>(x4c::kI2cScl);
+  busCfg.clk_source = I2C_CLK_SRC_DEFAULT;
+  busCfg.glitch_ignore_cnt = 7;
+  busCfg.flags.enable_internal_pullup = true;
+  (void)i2c_new_master_bus(&busCfg, &s_bus);
+}
+
 i2c_master_dev_handle_t deviceFor(const uint8_t addr) {
   ensureBus();
   if (!s_bus) {
@@ -49,20 +63,6 @@ i2c_master_dev_handle_t deviceFor(const uint8_t addr) {
 }
 
 }  // namespace
-
-void ensureBus() {
-  if (s_bus) {
-    return;
-  }
-  i2c_master_bus_config_t busCfg{};
-  busCfg.i2c_port = I2C_NUM_0;
-  busCfg.sda_io_num = static_cast<gpio_num_t>(x4c::kI2cSda);
-  busCfg.scl_io_num = static_cast<gpio_num_t>(x4c::kI2cScl);
-  busCfg.clk_source = I2C_CLK_SRC_DEFAULT;
-  busCfg.glitch_ignore_cnt = 7;
-  busCfg.flags.enable_internal_pullup = true;
-  (void)i2c_new_master_bus(&busCfg, &s_bus);
-}
 
 bool writeReg(const uint8_t addr, const uint8_t reg, const uint8_t value) {
   return writeRegs(addr, reg, &value, 1);
@@ -97,15 +97,6 @@ bool readRegs(const uint8_t addr, const uint8_t reg, uint8_t* dst, const uint8_t
 
 bool readReg8(const uint8_t addr, const uint8_t reg, uint8_t& out) {
   return readRegs(addr, reg, &out, 1);
-}
-
-bool readReg16LE(const uint8_t addr, const uint8_t reg, uint16_t& out) {
-  uint8_t raw[2] = {};
-  if (!readRegs(addr, reg, raw, sizeof(raw))) {
-    return false;
-  }
-  out = static_cast<uint16_t>(raw[0]) | (static_cast<uint16_t>(raw[1]) << 8);
-  return true;
 }
 
 }  // namespace x4ci2c

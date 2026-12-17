@@ -54,8 +54,7 @@ void PageLayouter::begin(const LayoutOptions& options) {
 }
 
 bool PageLayouter::recomputeGrid() {
-  rubyGutter = opt.compactColumns && !opt.hasRuby ? static_cast<int16_t>(std::max(1, opt.em / 5))
-                                                  : static_cast<int16_t>((opt.em + 1) / 2);
+  rubyGutter = static_cast<int16_t>((opt.em + 1) / 2);
   pitch = static_cast<int16_t>(opt.em + rubyGutter);
   const int16_t innerW = opt.width;
   int16_t marginY = opt.margin;

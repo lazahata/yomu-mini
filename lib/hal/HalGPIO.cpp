@@ -17,7 +17,6 @@ namespace x4c {
 namespace {
 
 DisplayController s_controller = DisplayController::Ssd1677;
-uint8_t s_controllerVariant = 0;
 
 constexpr uint8_t kUc81xxCmdVer = 0x70;
 
@@ -81,7 +80,6 @@ bool verIdIsUc8279(const uint8_t id) {
 }  // namespace
 
 DisplayController displayController() { return s_controller; }
-uint8_t displayControllerVariant() { return s_controllerVariant; }
 
 const char* displayControllerName() {
   switch (s_controller) {
@@ -95,9 +93,8 @@ const char* displayControllerName() {
   }
 }
 
-void detectDisplayController() {
+static void detectDisplayController() {
   s_controller = DisplayController::Ssd1677;
-  s_controllerVariant = 0;
 
   uint8_t screenType = 0;
   const bool haveScreenType = readOemScreenType(&screenType);
@@ -163,13 +160,11 @@ void detectDisplayController() {
   const uint8_t id = ver[2];
   if (verIdIsUc8179(id)) {
     s_controller = DisplayController::Uc8179;
-    s_controllerVariant = id;
     LOG_INF("XTDET", "X4C VER=%02X %02X %02X -> UC8179", ver[0], ver[1], ver[2]);
     return;
   }
   if (verIdIsUc8279(id)) {
     s_controller = DisplayController::Uc8279;
-    s_controllerVariant = id;
     LOG_INF("XTDET", "X4C VER=%02X %02X %02X -> UC8279", ver[0], ver[1], ver[2]);
     return;
   }
@@ -233,8 +228,6 @@ void HalGPIO::begin() {
   statCfg.pull_up_en = GPIO_PULLUP_DISABLE;
   statCfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
   gpio_config(&statCfg);
-
-  lastUsbConnected = isUsbConnected();
 }
 
 uint8_t HalGPIO::readRawState() const {
@@ -261,12 +254,6 @@ void HalGPIO::update() {
   if ((now - _lastDebounceMs) > kDebounceDelayMs && state != _currentState) {
     _pressedEvents = static_cast<uint8_t>(state & ~_currentState);
     _releasedEvents = static_cast<uint8_t>(_currentState & ~state);
-    if (_pressedEvents) {
-      _pressStartMs = now;
-    }
-    if (_releasedEvents) {
-      _pressFinishMs = now;
-    }
     if (_pressedEvents & (1u << BTN_POWER)) {
       _powerPressStartMs = now;
     }
@@ -275,17 +262,6 @@ void HalGPIO::update() {
     }
     _currentState = state;
   }
-
-  const bool connected = isUsbConnected();
-  usbStateChanged = (connected != lastUsbConnected);
-  lastUsbConnected = connected;
-}
-
-unsigned long HalGPIO::getHeldTime() const {
-  if (_currentState != 0) {
-    return millis() - _pressStartMs;
-  }
-  return _pressFinishMs - _pressStartMs;
 }
 
 unsigned long HalGPIO::getPowerButtonHeldTime() const {
@@ -293,29 +269,6 @@ unsigned long HalGPIO::getPowerButtonHeldTime() const {
     return millis() - _powerPressStartMs;
   }
   return _powerPressFinishMs - _powerPressStartMs;
-}
-
-bool HalGPIO::verifyPowerButtonWakeup(const uint16_t requiredDurationMs, const bool shortPressAllowed) {
-  if (shortPressAllowed) {
-    return true;
-  }
-  const unsigned long calibration = millis();
-  const unsigned long calibratedDuration = (calibration < requiredDurationMs) ? (requiredDurationMs - calibration) : 1;
-
-  const unsigned long start = millis();
-  update();
-  while (!isPressed(BTN_POWER) && millis() - start < 1000) {
-    delay(10);
-    update();
-  }
-  if (!isPressed(BTN_POWER)) {
-    return false;
-  }
-  do {
-    delay(10);
-    update();
-  } while (isPressed(BTN_POWER) && getPowerButtonHeldTime() < calibratedDuration);
-  return getPowerButtonHeldTime() >= calibratedDuration;
 }
 
 bool HalGPIO::isUsbConnected() const {

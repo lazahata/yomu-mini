@@ -12,11 +12,10 @@
 #include "app/BookCache.h"
 #include "app/ReadingFont.h"
 #include "app/SdLog.h"
-#include "app/Settings.h"
 #include "network/FileTransferDetail.h"
 #include "network/HttpServer.h"
 
-bool FileTransferServer::installUploadHandler() {
+void FileTransferServer::installUploadHandler() {
   HttpServer::RawHandler handler;
   handler.onStart = [this]() { return handleUploadStart(); };
   handler.onWrite = [this](const uint8_t* data, const size_t len) { return handleUploadChunk(data, len); };
@@ -24,7 +23,6 @@ bool FileTransferServer::installUploadHandler() {
   handler.onAbort = [this]() { handleUploadAbort(); };
   handler.onRespond = [this]() { sendUploadResponse(); };
   server->onRaw("/upload", HttpMethod::Post, std::move(handler));
-  return true;
 }
 
 void FileTransferServer::writeUploadBytes(const uint8_t* data, size_t len) {

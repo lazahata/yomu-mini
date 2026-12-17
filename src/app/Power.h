@@ -7,7 +7,6 @@ struct Settings;
 // not by individual screens.
 namespace power {
 void noteWakeHold();
-bool isWakeReleasePending();
 bool consumeWakeRelease(HalGPIO& gpio);
 void noteUserActivity(HalGPIO& gpio);
 // Latch a long power hold sampled outside the main loop (blocking panel BUSY

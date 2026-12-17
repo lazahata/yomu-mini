@@ -137,7 +137,7 @@ bool HalTiltSensor::deepSleep() {
   return true;
 }
 
-void HalTiltSensor::update(const uint8_t mode, const uint8_t orientation, const bool inReader) {
+void HalTiltSensor::update(const uint8_t mode, const bool inReader) {
   if (!_available) {
     return;
   }
@@ -173,24 +173,7 @@ void HalTiltSensor::update(const uint8_t mode, const uint8_t orientation, const 
     return;
   }
 
-  float tiltAxis;
-  switch (orientation) {
-    case PanelOrientation::PORTRAIT:
-      tiltAxis = mode == TiltPageTurn::TILT_INVERTED ? -gx : gx;
-      break;
-    case PanelOrientation::INVERTED:
-      tiltAxis = mode == TiltPageTurn::TILT_INVERTED ? gx : -gx;
-      break;
-    case PanelOrientation::LANDSCAPE_CW:
-      tiltAxis = mode == TiltPageTurn::TILT_INVERTED ? gy : -gy;
-      break;
-    case PanelOrientation::LANDSCAPE_CCW:
-      tiltAxis = mode == TiltPageTurn::TILT_INVERTED ? -gy : gy;
-      break;
-    default:
-      tiltAxis = gx;
-      break;
-  }
+  const float tiltAxis = (mode == TiltPageTurn::TILT_INVERTED) ? -gx : gx;
 
   if (_inTilt) {
     if (fabsf(tiltAxis) < NEUTRAL_RATE_DPS) {

@@ -31,15 +31,12 @@
 #endif
 
 Gfx gfx(display);
-MappedInput mappedInput(gpio);
+static MappedInput mappedInput(gpio);
 ScreenManager screenManager(gfx, mappedInput);
 
-EpdFont ui12RegularFont(&ubuntu_12_medium);
-EpdFont ui12BoldFont(&ubuntu_12_bold);
-EpdFont uiJpFont(&jp_12);
-EpdFontFamily ui12Family(&ui12RegularFont, &ui12BoldFont);
-EpdFontFamily ui12BoldFamily(&ui12BoldFont, &ui12BoldFont);
-EpdFontFamily uiJpFamily(&uiJpFont);
+static EpdFont ui12RegularFont(&ubuntu_12_medium);
+static EpdFont ui12BoldFont(&ubuntu_12_bold);
+static EpdFont uiJpFont(&jp_12);
 
 static const char* wakeupName(HalGPIO::WakeupReason reason) {
   switch (reason) {
@@ -77,9 +74,9 @@ static void setupDisplayAndFonts() {
   display.begin();
   MappedInput::installBusyWaitPoll();
   gfx.begin();
-  gfx.insertFont(FONT_UI, &ui12Family);
-  gfx.insertFont(FONT_UI_BOLD, &ui12BoldFamily);
-  gfx.setFallbackFont(&uiJpFamily);
+  gfx.insertFont(FONT_UI, &ui12RegularFont);
+  gfx.insertFont(FONT_UI_BOLD, &ui12BoldFont);
+  gfx.setFallbackFont(&uiJpFont);
 }
 
 static void appSetup() {
@@ -175,7 +172,7 @@ static void appLoop() {
     return;
   }
   const uint8_t tiltMode = power::tiltLocked() ? TiltPageTurn::TILT_OFF : settings.tiltPageTurn;
-  halTiltSensor.update(tiltMode, PanelOrientation::PORTRAIT, screenManager.isReader());
+  halTiltSensor.update(tiltMode, screenManager.isReader());
   screenManager.loop();
   sdlog::poll();
   power::idleDelay();

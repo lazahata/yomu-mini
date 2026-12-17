@@ -4,7 +4,6 @@
 #include <Logging.h>
 
 #include <cstddef>
-#include <cstring>
 
 Settings settings;
 

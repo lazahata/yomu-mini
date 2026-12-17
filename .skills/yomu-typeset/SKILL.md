@@ -29,7 +29,7 @@ When bumping an IR, plan, or index layout assumption, bump its magic so stale ca
 - `TypesetBookPaint.cpp` renders everything in 1-bit black-and-white:
   - Borders honor `rulePx`, `ruleEm` (`ruleRoot` for `rem`), and partial `ruleSides` (`kBorderTop | kBorderRight | kBorderBottom | kBorderLeft`, `0` = all 4 sides), falling back to `em * 6 / 100`.
   - Background `shade` (`2..255`) paints before glyphs using ordered 8×8 Bayer stippling capped at 16/64 (25%) density so black kanji on top stay legible.
-  - `kRunGothic` uses the optional secondary gothic `BookFace` (auto-discovered from `/.yomu/fonts/` when a filename contains `gothic` or `sans` and differs from the primary face; 128 KB LRU, no ruby), falling back to the primary face per glyph.
+  - `kRunGothic` uses the optional secondary gothic `ReadFace` (auto-discovered from `/.yomu/fonts/` when a filename contains `gothic` or `sans` and differs from the primary face; 128 KB LRU, no ruby), falling back to the primary face per glyph.
 - `PicturePage.cpp` / `PictureDither.h` parse JPEG EXIF orientation (`1..8`), classify fitted images (`isLineArtImage`: mid-tones `<= 1/12` → `cutRow` at `<= 173`; photos → Floyd–Steinberg `ditherRow` with pure white/black margin clamping).
 - Body em size (`settings.fontEmPx`: 34/37/40/44/48) and text vertical margin (`settings.topMarginPx`: 0/16/32; full-page pictures remain full bleed) are mixed into the page-index filename hash in `TypesetBook::indexPath()`.
 
@@ -38,7 +38,7 @@ When bumping an IR, plan, or index layout assumption, bump its magic so stale ca
 - `lib/FreeInkFont` does not compile FreeType's `cff`, `psaux`, or `pshinter` modules and hardcodes `face_index = 0`.
 - `.ttc` face indices `> 0` work via `lib/ReadFace/TtcUtil.h`: `ReadFace` builds a <= 1036-byte virtual SFNT header in PSRAM with table offsets shifted by `+headerLen` and feeds `FreeInkFont::initStream` over `[0..headerLen) + [headerLen..headerLen+fileSize)`.
 - `ttc::inspectCollection` enumerates faces in a `.ttc` and skips `'OTTO'` (CFF) faces.
-- `BookFace::metricsId` keeps the path-only hash for `faceIndex == 0` and mixes `h ^= (uint32_t)faceIndex * 0x9E3779B9u` for `faceIndex > 0`.
+- `ReadFace::metricsId` keeps the path-only hash for `faceIndex == 0` and mixes `h ^= (uint32_t)faceIndex * 0x9E3779B9u` for `faceIndex > 0`.
 
 ## Host Verification
 

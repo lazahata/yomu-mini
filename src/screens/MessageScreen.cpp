@@ -14,19 +14,11 @@
 #include "ui/UiText.h"
 #include "ui/fontIds.h"
 
-MessageScreen::MessageScreen(Gfx& gfx, MappedInput& input, const char* message, const bool allowHome)
-    : Screen("Message", gfx, input), allowHome(allowHome) {
+MessageScreen::MessageScreen(Gfx& gfx, MappedInput& input, const char* message) : Screen("Message", gfx, input) {
   snprintf(text, sizeof(text), "%s", message ? message : "");
 }
 
 void MessageScreen::loop() {
-  if (allowHome && Storage.ready()) {
-    if (input.wasReleased(MappedInput::Button::Confirm) || input.wasReleased(MappedInput::Button::Back)) {
-      goHome();
-    }
-    return;
-  }
-
   if (input.wasReleased(MappedInput::Button::Confirm)) {
     if (Storage.begin()) {
       LOG_INF("MSG", "SD ready, restarting");
@@ -48,11 +40,7 @@ void MessageScreen::loop() {
 
 void MessageScreen::render() {
   gfx.clear(false);
-  if (allowHome && Storage.ready()) {
-    gfx.drawCenteredText(FONT_UI_BOLD, gfx.height() / 2, text);
-  } else {
-    gfx.drawCenteredText(FONT_UI_BOLD, gfx.height() / 2 - 20, text);
-    gfx.drawCenteredText(FONT_UI, gfx.height() / 2 + 20, uiText::confirmRetry);
-  }
+  gfx.drawCenteredText(FONT_UI_BOLD, gfx.height() / 2 - 20, text);
+  gfx.drawCenteredText(FONT_UI, gfx.height() / 2 + 20, uiText::confirmRetry);
   presentUi();
 }

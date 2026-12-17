@@ -8,6 +8,7 @@
 #include <HalTime.h>
 #include <Logging.h>
 #include <ScratchHeap.h>
+#include <Utf8.h>
 
 #include <cstdio>
 #include <cstring>
@@ -125,23 +126,11 @@ int writeUtf8(const uint32_t cp, char* out) {
     out[0] = '_';
     return 1;
   }
-  if (cp < 0x80) {
-    out[0] = static_cast<char>(cp);
+  if (cp > 0xFFFF) {
+    out[0] = '?';
     return 1;
   }
-  if (cp < 0x800) {
-    out[0] = static_cast<char>(0xC0 | (cp >> 6));
-    out[1] = static_cast<char>(0x80 | (cp & 0x3F));
-    return 2;
-  }
-  if (cp <= 0xFFFF) {
-    out[0] = static_cast<char>(0xE0 | (cp >> 12));
-    out[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-    out[2] = static_cast<char>(0x80 | (cp & 0x3F));
-    return 3;
-  }
-  out[0] = '?';
-  return 1;
+  return static_cast<int>(utf8EncodeCodepoint(cp, out));
 }
 #endif
 
@@ -485,8 +474,8 @@ void TypesetBook::paint(Gfx& gfx) {
     const int adv = ts::runAdvance(g);
     const int runEm = g.size > 0 ? static_cast<int>(g.size) : em;
     const bool tcyRun = ts::runTcy(g) && g.rubyCount > 1;
-    BookFace* ink = ((g.flags & ts::kRunGothic) != 0 && gothic.loaded()) ? &gothic : &font;
-    auto pickGlyph = [&](BookFace*& used, const uint32_t raw) -> uint16_t {
+    ReadFace* ink = ((g.flags & ts::kRunGothic) != 0 && gothic.loaded()) ? &gothic : &font;
+    auto pickGlyph = [&](ReadFace*& used, const uint32_t raw) -> uint16_t {
       uint16_t id = used->glyphId(raw);
       if (id == 0xFFFF) {
         id = used->glyphId(fallbackCp(raw));
@@ -510,7 +499,7 @@ void TypesetBook::paint(Gfx& gfx) {
       const int y0 = g.y + (em - size) / 2;
       const int x0 = g.x + (em - size * n) / 2;
       for (int r = 0; r < n; ++r) {
-        BookFace* used = ink;
+        ReadFace* used = ink;
         const uint16_t id = pickGlyph(used, g.ruby[r]);
         if (id != 0xFFFF) {
           if ((g.flags & ts::kRunBold) != 0) {
@@ -521,7 +510,7 @@ void TypesetBook::paint(Gfx& gfx) {
         }
       }
     } else {
-      BookFace* used = ink;
+      ReadFace* used = ink;
       const uint16_t id = pickGlyph(used, g.cp);
       if (id != 0xFFFF) {
         const bool bold = (g.flags & ts::kRunBold) != 0;
@@ -541,7 +530,7 @@ void TypesetBook::paint(Gfx& gfx) {
           used->blitCell(gfx, g.x, g.y, cellW, cellH, id, face, vert, bold, rot90, ts::kinsokuYakumono(g.cp));
         } else {
           const uint16_t drawId = vert ? used->vertGlyphId(id) : id;
-          used->blit(gfx, g.x, g.y, drawId, false, false);
+          used->blit(gfx, g.x, g.y, drawId, false);
         }
       }
     }
@@ -644,7 +633,7 @@ void TypesetBook::paint(Gfx& gfx) {
       const int rx = vert ? g.x + runEm + beside : at;
       const int ry = vert ? at : g.y - rubyEm - beside;
       const uint16_t drawRid = vert ? font.vertGlyphId(rid) : rid;
-      font.blit(gfx, rx, ry, drawRid, true, false);
+      font.blit(gfx, rx, ry, drawRid, true);
     }
   }
   paintBoxes(gfx, loadedGlyphs, loadedCount, em);
