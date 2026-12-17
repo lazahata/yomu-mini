@@ -610,6 +610,7 @@ bool PictureWriter::begin(const char* path, const uint16_t w, const uint16_t h, 
   pageH = h;
   rowBytes = static_cast<uint16_t>(pictureRowBytes(w));
   pageBytes = static_cast<uint32_t>(rowBytes) * h;
+  slotBytes = kPictureSlotMeta + pageBytes;
   n = 0;
   if (append) {
     HalFile probe;
@@ -622,7 +623,7 @@ bool PictureWriter::begin(const char* path, const uint16_t w, const uint16_t h, 
       const uint16_t ph = static_cast<uint16_t>(hdr[8] | (hdr[9] << 8));
       const uint64_t fsz = probe.fileSize();
       probe.close();
-      const uint64_t needBytes = static_cast<uint64_t>(kPicturePixels) + static_cast<uint64_t>(count) * pageBytes;
+      const uint64_t needBytes = static_cast<uint64_t>(kPictureHeader) + static_cast<uint64_t>(count) * slotBytes;
       if (magic == kPictureMagic && pw == w && ph == h && count <= kMaxPictures && fsz >= needBytes) {
         out = Storage.open(path, O_RDWR);
         if (out) {
@@ -639,9 +640,8 @@ bool PictureWriter::begin(const char* path, const uint16_t w, const uint16_t h, 
   const uint32_t magic = kPictureMagic;
   const uint16_t zero = 0;
   const uint32_t pad = 0;
-  uint8_t sizes[kPictureSizeBytes]{};
   if (out.write(&magic, 4) != 4 || out.write(&n, 2) != 2 || out.write(&pageW, 2) != 2 || out.write(&pageH, 2) != 2 ||
-      out.write(&zero, 2) != 2 || out.write(&pad, 4) != 4 || out.write(sizes, sizeof sizes) != sizeof sizes) {
+      out.write(&zero, 2) != 2 || out.write(&pad, 4) != 4) {
     end();
     return false;
   }
@@ -657,9 +657,18 @@ void PictureWriter::end() {
   n = 0;
   rowBytes = 0;
   pageBytes = 0;
+  slotBytes = 0;
 }
 
-bool PictureWriter::seekSlot() { return out.seekSet(kPicturePixels + static_cast<uint32_t>(n) * pageBytes); }
+bool PictureWriter::seekSlot() {
+  const uint64_t slotOff = static_cast<uint64_t>(kPictureHeader) + static_cast<uint64_t>(n) * slotBytes;
+  if (slotOff + slotBytes > 0xFFFFFFFFull) {
+    return false;
+  }
+  const uint8_t zeroDims[kPictureSlotMeta]{};
+  return out.seekSet(static_cast<size_t>(slotOff)) &&
+         out.write(zeroDims, sizeof zeroDims) == static_cast<int>(sizeof zeroDims);
+}
 
 bool PictureWriter::writeZeroRows(uint8_t* zeros, const uint16_t nrows) {
   return writeZeros(out, zeros, rowBytes, nrows);
@@ -670,10 +679,13 @@ uint16_t PictureWriter::commit(const uint16_t srcW, const uint16_t srcH) {
     return 0;
   }
   const uint16_t id = static_cast<uint16_t>(n + 1);
-  const uint32_t sizeAt = kPictureHeader + static_cast<uint32_t>(id - 1) * 4u;
+  const uint64_t slotOff = static_cast<uint64_t>(kPictureHeader) + static_cast<uint64_t>(id - 1) * slotBytes;
+  if (slotOff + slotBytes > 0xFFFFFFFFull) {
+    return 0;
+  }
   const uint16_t dims[2] = {srcW, srcH};
-  if (!out.seekSet(sizeAt) || out.write(dims, sizeof dims) != static_cast<int>(sizeof dims) || !out.seekSet(4) ||
-      out.write(&id, 2) != 2) {
+  if (!out.seekSet(static_cast<size_t>(slotOff)) || out.write(dims, sizeof dims) != static_cast<int>(sizeof dims) ||
+      !out.seekSet(4) || out.write(&id, 2) != 2) {
     return 0;
   }
   n = id;
@@ -921,8 +933,9 @@ bool pictureRead(const char* path, const uint16_t id, const uint16_t pageW, cons
   if (magic != kPictureMagic || w != pageW || h != pageH || id > count) {
     return false;
   }
-  const uint32_t off = kPicturePixels + static_cast<uint32_t>(id - 1) * static_cast<uint32_t>(need);
-  if (!f.seekSet(off)) {
+  const uint64_t slot = static_cast<uint64_t>(kPictureSlotMeta) + static_cast<uint64_t>(need);
+  const uint64_t off = static_cast<uint64_t>(kPictureHeader) + static_cast<uint64_t>(id - 1) * slot + kPictureSlotMeta;
+  if (off + need > 0xFFFFFFFFull || !f.seekSet(static_cast<size_t>(off))) {
     return false;
   }
   return f.read(dst, need) == static_cast<int>(need);
@@ -942,14 +955,20 @@ bool pictureSize(const char* path, const uint16_t id, int* w, int* h) {
   }
   uint32_t magic = 0;
   uint16_t count = 0;
+  uint16_t pw = 0;
+  uint16_t ph = 0;
   memcpy(&magic, hdr, 4);
   memcpy(&count, hdr + 4, 2);
-  if (magic != kPictureMagic || id > count) {
+  memcpy(&pw, hdr + 6, 2);
+  memcpy(&ph, hdr + 8, 2);
+  if (magic != kPictureMagic || id > count || pw == 0 || ph == 0) {
     return false;
   }
   uint8_t dim[4];
-  const uint32_t off = kPictureHeader + static_cast<uint32_t>(id - 1) * 4u;
-  if (!f.seekSet(off) || f.read(dim, sizeof dim) != static_cast<int>(sizeof dim)) {
+  const uint64_t slot = pictureSlotBytes(pw, ph);
+  const uint64_t off = static_cast<uint64_t>(kPictureHeader) + static_cast<uint64_t>(id - 1) * slot;
+  if (off + sizeof dim > 0xFFFFFFFFull || !f.seekSet(static_cast<size_t>(off)) ||
+      f.read(dim, sizeof dim) != static_cast<int>(sizeof dim)) {
     return false;
   }
   uint16_t sw = 0;

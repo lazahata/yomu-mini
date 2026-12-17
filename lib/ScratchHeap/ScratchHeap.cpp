@@ -15,7 +15,7 @@ constexpr size_t kGrowthBlock = 4096;
 size_t roundUp(const size_t size) { return (size + (kGrowthBlock - 1)) & ~(kGrowthBlock - 1); }
 
 size_t bytesFor(const uint16_t width, const uint16_t height) {
-  // 1-bit PIC3 page bitmap: ceil(width/8) * height (48 KB for 480x800).
+  // 1-bit PIC4 page bitmap: ceil(width/8) * height (48 KB for 480x800).
   const size_t rowBytes = (static_cast<size_t>(width) + 7) / 8;
   return roundUp(rowBytes * static_cast<size_t>(height));
 }

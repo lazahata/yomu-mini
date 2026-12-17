@@ -1,21 +1,25 @@
 #pragma once
 
+#include "Atom.h"
+
 #include <HalStorage.h>
 
 #include <cstdint>
 
 namespace ts {
 
-// PIC3. 16-byte header, then a size table, then id-1 full portrait pages.
+// PIC4. 16-byte header, then id-1 fixed-stride slots: 4-byte source pixel size
+// (uint16 width, uint16 height) followed by one full portrait 1-bit page.
 // One bit per pixel, MSB first. 0 is white and 1 is black.
-// Each size entry is uint16 width, uint16 height: the pixels contain-fit used.
-// A PIC1 or PIC2 sidecar fails the magic check and is rebuilt.
-constexpr uint32_t kPictureMagic = 0x33434950u;
+// Older PIC1/PIC2/PIC3 sidecars fail the magic check and are rebuilt.
+constexpr uint32_t kPictureMagic = 0x34434950u;
 inline uint32_t pictureRowBytes(const uint16_t pageW) { return (static_cast<uint32_t>(pageW) + 7u) / 8u; }
-constexpr uint16_t kMaxPictures = 48;
+constexpr uint16_t kMaxPictures = kPictureIdMask;
 constexpr uint32_t kPictureHeader = 16;
-constexpr uint32_t kPictureSizeBytes = kMaxPictures * 4u;
-constexpr uint32_t kPicturePixels = kPictureHeader + kPictureSizeBytes;
+constexpr uint32_t kPictureSlotMeta = 4;
+inline uint32_t pictureSlotBytes(const uint16_t pageW, const uint16_t pageH) {
+  return kPictureSlotMeta + pictureRowBytes(pageW) * pageH;
+}
 
 class PictureWriter {
  public:
@@ -24,7 +28,7 @@ class PictureWriter {
   PictureWriter(const PictureWriter&) = delete;
   PictureWriter& operator=(const PictureWriter&) = delete;
 
-  // `append` keeps ids already stored in a PIC3 file of the same portrait size.
+  // `append` keeps ids already stored in a PIC4 file of the same portrait size.
   bool begin(const char* path, uint16_t pageW, uint16_t pageH, bool append = false);
   void end();
   bool ready() const { return out.isOpen() && pageW > 0; }
@@ -41,6 +45,7 @@ class PictureWriter {
   uint16_t n = 0;
   uint16_t rowBytes = 0;
   uint32_t pageBytes = 0;
+  uint32_t slotBytes = 0;
 
   bool seekSlot();
   bool writeZeroRows(uint8_t* zeros, uint16_t nrows);

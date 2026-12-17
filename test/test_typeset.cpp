@@ -293,6 +293,132 @@ void testPictureDither() {
   }
 }
 
+void testPictureSidecar() {
+  auto makeGrayPng = [](const uint16_t w, const uint16_t h, const uint8_t shade) {
+    auto crc32 = [](const uint8_t* data, const size_t len) {
+      uint32_t c = 0xFFFFFFFFu;
+      for (size_t i = 0; i < len; ++i) {
+        c ^= data[i];
+        for (int b = 0; b < 8; ++b) {
+          c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+        }
+      }
+      return c ^ 0xFFFFFFFFu;
+    };
+    auto pushBe32 = [](std::vector<uint8_t>& out, const uint32_t v) {
+      out.push_back(static_cast<uint8_t>(v >> 24));
+      out.push_back(static_cast<uint8_t>(v >> 16));
+      out.push_back(static_cast<uint8_t>(v >> 8));
+      out.push_back(static_cast<uint8_t>(v));
+    };
+    auto addChunk = [&](std::vector<uint8_t>& out, const char type[4], const std::vector<uint8_t>& body) {
+      pushBe32(out, static_cast<uint32_t>(body.size()));
+      const size_t start = out.size();
+      out.insert(out.end(), type, type + 4);
+      out.insert(out.end(), body.begin(), body.end());
+      pushBe32(out, crc32(out.data() + start, 4 + body.size()));
+    };
+
+    std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    std::vector<uint8_t> ihdr;
+    pushBe32(ihdr, w);
+    pushBe32(ihdr, h);
+    ihdr.push_back(8);  // bit depth
+    ihdr.push_back(0);  // grayscale
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    addChunk(png, "IHDR", ihdr);
+
+    std::vector<uint8_t> raw;
+    for (uint16_t y = 0; y < h; ++y) {
+      raw.push_back(0);  // filter None
+      for (uint16_t x = 0; x < w; ++x) {
+        raw.push_back(shade);
+      }
+    }
+    const uint16_t rlen = static_cast<uint16_t>(raw.size());
+    const uint16_t nlen = static_cast<uint16_t>(~rlen);
+    std::vector<uint8_t> zlib = {0x78, 0x01, 0x01, static_cast<uint8_t>(rlen & 0xFF), static_cast<uint8_t>(rlen >> 8),
+                                 static_cast<uint8_t>(nlen & 0xFF), static_cast<uint8_t>(nlen >> 8)};
+    zlib.insert(zlib.end(), raw.begin(), raw.end());
+    uint32_t s1 = 1;
+    uint32_t s2 = 0;
+    for (const uint8_t b : raw) {
+      s1 = (s1 + b) % 65521u;
+      s2 = (s2 + s1) % 65521u;
+    }
+    pushBe32(zlib, (s2 << 16) | s1);
+    addChunk(png, "IDAT", zlib);
+    addChunk(png, "IEND", {});
+    return png;
+  };
+
+  const char* picPath = "/.yomu/test_pic4.bin";
+  const char* pngA = "/.yomu/test_a.png";
+  const char* pngB = "/.yomu/test_b.png";
+  const auto bytesA = makeGrayPng(4, 3, 0);
+  const auto bytesB = makeGrayPng(6, 5, 0);
+  {
+    HalFile f;
+    check(Storage.openFileForWrite("T", pngA, f) && f.write(bytesA.data(), bytesA.size()) == bytesA.size(),
+          "write pngA");
+    f.close();
+    check(Storage.openFileForWrite("T", pngB, f) && f.write(bytesB.data(), bytesB.size()) == bytesB.size(),
+          "write pngB");
+    f.close();
+  }
+
+  constexpr uint16_t kW = 16;
+  constexpr uint16_t kH = 16;
+  {
+    ts::PictureWriter w;
+    check(w.begin(picPath, kW, kH, false), "PIC4 begin");
+    for (uint16_t i = 1; i <= 50; ++i) {
+      HalFile img;
+      check(Storage.openFileForRead("T", (i == 50) ? pngB : pngA, img), "open test png");
+      const uint16_t id = w.addPng(img);
+      img.close();
+      check(id == i, "PIC4 stores beyond old 48-picture cap");
+    }
+    w.end();
+  }
+  {
+    ts::PictureWriter w;
+    check(w.begin(picPath, kW, kH, true) && w.count() == 50, "PIC4 append resumes at 50");
+    for (uint16_t i = 51; i <= 55; ++i) {
+      HalFile img;
+      check(Storage.openFileForRead("T", (i == 55) ? pngB : pngA, img), "open append png");
+      const uint16_t id = w.addPng(img);
+      img.close();
+      check(id == i, "PIC4 append assigns sequential id > 50");
+    }
+    w.end();
+  }
+
+  int sw = 0;
+  int sh = 0;
+  check(ts::pictureSize(picPath, 1, &sw, &sh) && sw == 4 && sh == 3, "PIC4 pictureSize id 1");
+  check(ts::pictureSize(picPath, 50, &sw, &sh) && sw == 6 && sh == 5, "PIC4 pictureSize id 50");
+  check(ts::pictureSize(picPath, 55, &sw, &sh) && sw == 6 && sh == 5, "PIC4 pictureSize id 55");
+  check(!ts::pictureSize(picPath, 56, &sw, &sh), "PIC4 rejects out-of-range id");
+
+  std::vector<uint8_t> page(ts::pictureRowBytes(kW) * kH, 0);
+  check(ts::pictureRead(picPath, 55, kW, kH, page.data(), page.size()), "PIC4 pictureRead id 55");
+  bool hasInk = false;
+  for (const uint8_t b : page) {
+    if (b != 0) {
+      hasInk = true;
+      break;
+    }
+  }
+  check(hasInk, "PIC4 id 55 bitmap contains decoded ink");
+
+  Storage.remove(picPath);
+  Storage.remove(pngA);
+  Storage.remove(pngB);
+}
+
 void testMarginLayout() {
   ts::LayoutOptions opt{};
   opt.width = 480;
@@ -814,6 +940,7 @@ int main() {
   testFaceCssAndHtmlIr();
   testTextIr();
   testPictureDither();
+  testPictureSidecar();
   testMarginLayout();
   testMinimalMobi();
   testTtcUtil();
