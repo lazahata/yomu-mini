@@ -15,7 +15,7 @@ class ChapterSelectionScreen final : public Screen {
   // once the font cache has split the heap (exceptions are disabled).
   const std::vector<ts::ChapterInfo>& chapters;
   uint32_t currentPage;
-  uint16_t pageCount;
+  uint32_t pageCount;
   int index = 0;
   int window = 0;
   ReadFace owned;
@@ -25,8 +25,7 @@ class ChapterSelectionScreen final : public Screen {
 
  public:
   ChapterSelectionScreen(Gfx& gfx, MappedInput& input, ReaderScreen& reader,
-                         const std::vector<ts::ChapterInfo>& chapterList, uint32_t currentPage,
-                         uint16_t pageCount);
+                         const std::vector<ts::ChapterInfo>& chapterList, uint32_t currentPage, uint32_t pageCount);
   void onEnter() override;
   void onExit() override;
   void loop() override;

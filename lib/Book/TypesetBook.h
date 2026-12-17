@@ -29,9 +29,9 @@ class TypesetBook {
 
   // Exact once the book is fully indexed. Until then, an estimate from the
   // atoms and spine items already seen, never below the pages that exist.
-  uint16_t pageCount() const;
-  uint16_t indexedSpan() const { return nPages; }
-  uint16_t pagesBefore() const { return frontPages; }
+  uint32_t pageCount() const;
+  uint32_t indexedSpan() const { return nPages; }
+  uint32_t pagesBefore() const { return frontPages; }
   bool buildFinished() const { return ingestDone && coversEnd && originAtom <= 4; }
   // Global page open() can paint. Meaningful when openedPartial() is true.
   uint32_t showAt() const { return showPage; }
@@ -62,12 +62,12 @@ class TypesetBook {
 
  private:
   // TID9 is a finished index: 24-byte header, then 7-byte records.
-  // TIDA keeps that header and adds a 24-byte tail so a chapter window can
-  // resume. Records then start at byte 48. Promotion back to TID9 only
-  // happens for a complete prefix that starts at the first atom.
-  // Format version TID9/TIDA (7-byte records) invalidates older page indexes.
+  // TIDB keeps that header and adds a 24-byte tail (with 32-bit frontPages) so
+  // a chapter window can resume. Records then start at byte 48. Promotion back
+  // to TID9 only happens for a complete prefix that starts at the first atom.
+  // Format version TID9/TIDB (7-byte records) invalidates older partial indexes.
   static constexpr uint32_t kIndexMagic = 0x39444954u;
-  static constexpr uint32_t kIndexPartial = 0x41444954u;
+  static constexpr uint32_t kIndexPartial = 0x42444954u;
   static constexpr uint32_t kIndexPayload = 24;
   static constexpr uint32_t kPartialPayload = 48;
   static constexpr uint32_t kFlagIngest = 1u;
@@ -75,7 +75,8 @@ class TypesetBook {
   static constexpr uint32_t kFlagPending = 4u;
   static constexpr uint32_t kFlagFrozen = 8u;
   static constexpr uint32_t kCursorMagic = 0x314E5053u;
-  static constexpr uint16_t kMaxPages = 65535;
+  static constexpr uint32_t kMaxPages = 250000u;
+  static constexpr uint16_t kMaxChapters = 2048;
   static constexpr const char* kWorkIndex = "/.yomu/work.idx";
 
   char filepath[256]{};
@@ -91,7 +92,7 @@ class TypesetBook {
   // Page records stay on the index file. A seven-volume book is tens of thousands
   // of pages, and holding the three tables in RAM aborts in operator new.
   mutable HalFile indexFile;
-  uint16_t nPages = 0;
+  uint32_t nPages = 0;
   uint8_t indexBuf[504]{};
   uint16_t indexBufN = 0;
   std::vector<ts::ChapterInfo> chapters;
@@ -116,9 +117,9 @@ class TypesetBook {
   uint16_t nextSpine = 0;
   uint16_t spineCount = 0;
   uint16_t originSpine = 0;
-  uint16_t frontPages = 0;
   // Writing mode to use when the next page record has not been started.
   uint16_t runMode = 0;
+  uint32_t frontPages = 0;
   uint32_t originAtom = 4;
   uint32_t indexedAtom = 4;
   uint32_t atomBytes = 0;
@@ -146,7 +147,7 @@ class TypesetBook {
   bool ingestSlice(uint16_t maxSpines, ts::EpubBook::ProgressFn progress, void* progressCtx);
   bool loadIndex();
   bool beginRange(uint32_t origin, uint16_t spine);
-  IndexStep indexMore(uint16_t budget, uint32_t stopAtom);
+  IndexStep indexMore(uint32_t budget, uint32_t stopAtom);
   bool indexUntil(uint32_t target, ts::EpubBook::ProgressFn progress, void* progressCtx, uint16_t minAhead = 0);
   bool prependOne();
   bool suspendIndex();

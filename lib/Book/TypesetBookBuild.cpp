@@ -26,16 +26,16 @@ bool copyBytes(HalFile& in, HalFile& out, uint32_t nbytes) {
 
 }  // namespace
 
-uint16_t TypesetBook::pageCount() const {
+uint32_t TypesetBook::pageCount() const {
   if (nPages == 0) {
     return 0;
   }
-  const uint32_t shown = static_cast<uint32_t>(frontPages) + nPages;
-  if (shown > 65535u) {
-    return 65535;
+  const uint32_t shown = frontPages + nPages;
+  if (shown > kMaxPages) {
+    return kMaxPages;
   }
   if (buildFinished()) {
-    return static_cast<uint16_t>(shown);
+    return shown;
   }
   uint32_t projected = atomBytes > 0 ? atomBytes : sourceSize;
   if (!ingestDone && nextSpine > 0 && spineCount > nextSpine && projected > 0) {
@@ -53,10 +53,10 @@ uint16_t TypesetBook::pageCount() const {
   if (est < shown) {
     est = shown;
   }
-  if (est > 65535u) {
-    est = 65535u;
+  if (est > kMaxPages) {
+    est = kMaxPages;
   }
-  return static_cast<uint16_t>(est);
+  return est;
 }
 
 uint32_t TypesetBook::localOf(const uint32_t globalPage) const {
@@ -159,10 +159,10 @@ void TypesetBook::freezeFront() {
   if (est < 1) {
     est = 1;
   }
-  if (est > 65534u) {
-    est = 65534u;
+  if (est > kMaxPages - 1) {
+    est = kMaxPages - 1;
   }
-  frontPages = static_cast<uint16_t>(est);
+  frontPages = est;
   frontFrozen = true;
 }
 
@@ -225,7 +225,7 @@ bool TypesetBook::loadCursor() {
     return false;
   }
   title[titleLen] = 0;
-  if (f.read(&n, 2) != 2 || n > 512) {
+  if (f.read(&n, 2) != 2 || n > kMaxChapters) {
     return false;
   }
   if (bookSrcSize != 0 && src != bookSrcSize) {
@@ -278,7 +278,7 @@ bool TypesetBook::saveCursor() const {
   if (titleLen > 127) {
     titleLen = 127;
   }
-  const uint16_t n = static_cast<uint16_t>(chapterMarks.size() > 512 ? 512 : chapterMarks.size());
+  const uint16_t n = static_cast<uint16_t>(chapterMarks.size() > kMaxChapters ? kMaxChapters : chapterMarks.size());
   if (f.write(&magic, 4) != 4 || f.write(&src, 4) != 4 || f.write(&nSp, 2) != 2 || f.write(&next, 2) != 2 ||
       f.write(&bytes, 4) != 4 || f.write(&mode, 2) != 2 || f.write(&titleLen, 1) != 1) {
     return false;
@@ -315,13 +315,13 @@ bool TypesetBook::peekAtom(const uint32_t globalPage, uint32_t& atom) const {
     return false;
   }
   uint32_t count = 0;
-  uint16_t front = 0;
+  uint32_t front = 0;
   uint32_t base = 0;
   if (magic == kIndexMagic) {
     base = kIndexPayload;
   } else if (magic == kIndexPartial) {
     base = kPartialPayload;
-    if (!f.seekSet(42) || f.read(&front, 2) != 2) {
+    if (!f.seekSet(44) || f.read(&front, 4) != 4) {
       return false;
     }
   } else {
@@ -533,13 +533,13 @@ bool TypesetBook::writePartialHeader() {
   const uint32_t count = nPages;
   const uint32_t flags = (ingestDone ? kFlagIngest : 0u) | (coversEnd ? kFlagCovers : 0u) |
                          (pendingPage ? kFlagPending : 0u) | (frontFrozen ? kFlagFrozen : 0u);
-  const uint32_t pad = runMode;
   if (indexFile.write(&magic, 4) != 4 || indexFile.write(&atomSz, 4) != 4 || indexFile.write(&srcSz, 4) != 4 ||
       indexFile.write(&em, 2) != 2 || indexFile.write(&w, 2) != 2 || indexFile.write(&h, 2) != 2 ||
       indexFile.write(&modeWord, 2) != 2 || indexFile.write(&count, 4) != 4 || indexFile.write(&originAtom, 4) != 4 ||
       indexFile.write(&indexedAtom, 4) != 4 || indexFile.write(&flags, 4) != 4 ||
       indexFile.write(&nextSpine, 2) != 2 || indexFile.write(&spineCount, 2) != 2 ||
-      indexFile.write(&originSpine, 2) != 2 || indexFile.write(&frontPages, 2) != 2 || indexFile.write(&pad, 4) != 4) {
+      indexFile.write(&originSpine, 2) != 2 || indexFile.write(&runMode, 2) != 2 ||
+      indexFile.write(&frontPages, 4) != 4) {
     error = "index write";
     return false;
   }
@@ -629,7 +629,7 @@ bool TypesetBook::promoteIndex() {
     error = "index write";
     return false;
   }
-  LOG_INF("TS", "Index promoted %u pages", static_cast<unsigned>(nPages));
+  LOG_INF("TS", "Index promoted %lu pages", static_cast<unsigned long>(nPages));
   return true;
 }
 
@@ -697,7 +697,7 @@ bool TypesetBook::loadIndex() {
     }
     layoutOpt.mode = static_cast<ts::WritingMode>(mode);
     runMode = mode;
-    nPages = static_cast<uint16_t>(count);
+    nPages = count;
     originAtom = 4;
     indexedAtom = sourceSize;
     frontPages = 0;
@@ -708,7 +708,7 @@ bool TypesetBook::loadIndex() {
     indexBase = static_cast<uint16_t>(kIndexPayload);
     partialOpen = false;
     indexFile.probeContiguous();
-    LOG_INF("TS", "Index %s (%u pages)", p, static_cast<unsigned>(count));
+    LOG_INF("TS", "Index %s (%lu pages)", p, static_cast<unsigned long>(count));
     return true;
   }
 
@@ -718,21 +718,21 @@ bool TypesetBook::loadIndex() {
   uint16_t next = 0;
   uint16_t spines = 0;
   uint16_t oSpine = 0;
-  uint16_t front = 0;
-  uint32_t pad = 0;
+  uint16_t savedRunMode = 0;
+  uint32_t front = 0;
   if (indexFile.read(&origin, 4) != 4 || indexFile.read(&indexed, 4) != 4 || indexFile.read(&flags, 4) != 4 ||
       indexFile.read(&next, 2) != 2 || indexFile.read(&spines, 2) != 2 || indexFile.read(&oSpine, 2) != 2 ||
-      indexFile.read(&front, 2) != 2 || indexFile.read(&pad, 4) != 4 || origin < 4 || indexed < origin ||
+      indexFile.read(&savedRunMode, 2) != 2 || indexFile.read(&front, 4) != 4 || origin < 4 || indexed < origin ||
       indexed > sourceSize || indexFile.fileSize() < kPartialPayload + count * 7) {
     indexFile.close();
     return false;
   }
   layoutOpt.mode = static_cast<ts::WritingMode>(mode);
-  nPages = static_cast<uint16_t>(count);
+  nPages = count;
   originAtom = origin;
   indexedAtom = indexed;
   // Keep authoritative ingest progress from loadCursor() / open() rather than
-  // letting an older per-font TIDA header regress nextSpine or clear ingestDone.
+  // letting an older per-font TIDB header regress nextSpine or clear ingestDone.
   if (next > nextSpine) {
     nextSpine = next;
   }
@@ -741,7 +741,7 @@ bool TypesetBook::loadIndex() {
   }
   originSpine = oSpine;
   frontPages = front;
-  runMode = static_cast<uint16_t>(pad);
+  runMode = savedRunMode;
   ingestDone = ingestDone || ((flags & kFlagIngest) != 0);
   coversEnd = (flags & kFlagCovers) != 0;
   pendingPage = (flags & kFlagPending) != 0;
@@ -779,11 +779,11 @@ bool TypesetBook::loadIndex() {
   if (buildFinished() && !promoteIndex()) {
     return false;
   }
-  LOG_INF("TS", "Index %s (%u pages, partial=%d)", p, static_cast<unsigned>(nPages), partialOpen ? 1 : 0);
+  LOG_INF("TS", "Index %s (%lu pages, partial=%d)", p, static_cast<unsigned long>(nPages), partialOpen ? 1 : 0);
   return true;
 }
 
-TypesetBook::IndexStep TypesetBook::indexMore(const uint16_t budget, const uint32_t stopAtom) {
+TypesetBook::IndexStep TypesetBook::indexMore(const uint32_t budget, const uint32_t stopAtom) {
   if (budget == 0) {
     return IndexStep::Ok;
   }
@@ -825,7 +825,7 @@ TypesetBook::IndexStep TypesetBook::indexMore(const uint16_t budget, const uint3
   pageOpt.mode = cur;
   layouter.begin(pageOpt);
   bool pendingStart = pendingPage;
-  uint16_t closed = 0;
+  uint32_t closed = 0;
 
   // The layouter is not written to the card. Stopping mid-page rewinds to that
   // page's first atom so the next call replays it and does not emit a second record.
@@ -947,7 +947,7 @@ bool TypesetBook::indexUntil(const uint32_t target, ts::EpubBook::ProgressFn pro
   int idle = 0;
   while (!ready() && !buildFinished() && !(coversEnd && ingestDone) && idle < 4) {
     feedLoopWDT();
-    const uint16_t pages0 = nPages;
+    const uint32_t pages0 = nPages;
     const uint16_t spine0 = nextSpine;
     const uint32_t indexed0 = indexedAtom;
     const IndexStep step = indexMore(8, 0);
@@ -1010,10 +1010,10 @@ bool TypesetBook::prependOne() {
   if (!flushIndex()) {
     return false;
   }
-  const uint16_t oldPages = nPages;
+  const uint32_t oldPages = nPages;
   const uint32_t oldOrigin = originAtom;
   const uint16_t oldSpine = originSpine;
-  const uint16_t oldFront = frontPages;
+  const uint32_t oldFront = frontPages;
   const bool oldFrozen = frontFrozen;
   const uint32_t oldIndexed = indexedAtom;
   const bool oldCovers = coversEnd;
@@ -1075,8 +1075,8 @@ bool TypesetBook::prependOne() {
     restore();
     return false;
   }
-  const uint16_t added = nPages;
-  if (static_cast<uint32_t>(added) + oldPages > kMaxPages) {
+  const uint32_t added = nPages;
+  if (added + oldPages > kMaxPages) {
     error = "too many pages";
     restore();
     return false;
@@ -1093,7 +1093,7 @@ bool TypesetBook::prependOne() {
   }
   work.close();
   Storage.remove(kWorkIndex);
-  nPages = static_cast<uint16_t>(static_cast<uint32_t>(added) + oldPages);
+  nPages = added + oldPages;
   indexedAtom = oldIndexed;
   coversEnd = oldCovers;
   pendingPage = oldPending;
@@ -1103,13 +1103,14 @@ bool TypesetBook::prependOne() {
     frontPages = 0;
     frontFrozen = true;
   } else if (oldFront > added) {
-    frontPages = static_cast<uint16_t>(oldFront - added);
+    frontPages = oldFront - added;
     frontFrozen = true;
   } else {
     frontPages = 1;
     frontFrozen = true;
   }
-  LOG_INF("TS", "Prepended %u pages, front=%u", static_cast<unsigned>(added), static_cast<unsigned>(frontPages));
+  LOG_INF("TS", "Prepended %lu pages, front=%lu", static_cast<unsigned long>(added),
+          static_cast<unsigned long>(frontPages));
   if (originAtom <= 4 && ingestDone && coversEnd) {
     return promoteIndex();
   }
@@ -1150,7 +1151,7 @@ bool TypesetBook::ensureGlobal(const uint32_t globalPage, ts::EpubBook::Progress
     return false;
   }
   int guard = 0;
-  while (globalPage < frontPages && originAtom > 4 && guard < 512) {
+  while (globalPage < frontPages && originAtom > 4 && guard < kMaxChapters) {
     feedLoopWDT();
     const uint32_t before = originAtom;
     if (!prependOne()) {
@@ -1163,9 +1164,9 @@ bool TypesetBook::ensureGlobal(const uint32_t globalPage, ts::EpubBook::Progress
   }
   guard = 0;
   int idle = 0;
-  while (globalPage >= static_cast<uint32_t>(frontPages) + nPages && !buildFinished() && idle < 4 && guard < 8000) {
+  while (globalPage >= frontPages + nPages && !buildFinished() && idle < 4 && guard < 35000) {
     feedLoopWDT();
-    const uint16_t pages0 = nPages;
+    const uint32_t pages0 = nPages;
     const uint16_t spine0 = nextSpine;
     const IndexStep step = indexMore(8, 0);
     if (step == IndexStep::Error) {
@@ -1198,7 +1199,7 @@ bool TypesetBook::ensureChapter(const uint16_t chapterIndex, uint32_t& globalPag
     return false;
   }
   int guard = 0;
-  while (chapterMarks[chapterIndex].atomOff == 0xFFFFFFFFu && !ingestDone && guard < 512) {
+  while (chapterMarks[chapterIndex].atomOff == 0xFFFFFFFFu && !ingestDone && guard < kMaxChapters) {
     feedLoopWDT();
     const uint16_t sp = chapterMarks[chapterIndex].spine;
     if (sp != 0xFFFFu && nextSpine > sp) {
@@ -1219,7 +1220,7 @@ bool TypesetBook::ensureChapter(const uint16_t chapterIndex, uint32_t& globalPag
     return false;
   }
   guard = 0;
-  while (atom < originAtom && originAtom > 4 && guard < 512) {
+  while (atom < originAtom && originAtom > 4 && guard < kMaxChapters) {
     feedLoopWDT();
     const uint32_t before = originAtom;
     if (!prependOne()) {

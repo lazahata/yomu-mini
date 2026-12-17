@@ -50,9 +50,9 @@
   X(keyDone, "完了")                                    \
   X(keyGo, "移動")                                      \
   X(chapters, "目次")                                   \
-  X(goToPageRange, "ページ指定 (%lu / %u)")             \
-  X(chapterN, "第%d章 (p%u-%u)")                        \
-  X(chapterNamed, "%s (p%u-%u)")                        \
+  X(goToPageRange, "ページ指定 (%lu / %lu)")            \
+  X(chapterN, "第%d章 (p%lu-%lu)")                      \
+  X(chapterNamed, "%s (p%lu-%lu)")                      \
   X(chapterNOnly, "第%d章")                             \
   X(chapterNamedOnly, "%s")                             \
   X(goToPage, "ページ指定")                             \

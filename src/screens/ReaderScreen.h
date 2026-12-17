@@ -29,7 +29,7 @@ class ReaderScreen final : public Screen {
   void showStatus(const char* title, const char* detail = nullptr);
   void showOpenProgress(uint16_t done, uint16_t total);
   static void onOpenProgress(void* ctx, uint16_t done, uint16_t total);
-  uint16_t bookPageCount() const;
+  uint32_t bookPageCount() const;
   const char* bookError() const;
 
  public:

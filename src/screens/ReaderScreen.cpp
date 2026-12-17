@@ -31,7 +31,7 @@ ReaderScreen::ReaderScreen(Gfx& gfx, MappedInput& input, const char* path) : Scr
   snprintf(bookPath, sizeof(bookPath), "%s", path ? path : "");
 }
 
-uint16_t ReaderScreen::bookPageCount() const { return book ? book->pageCount() : 0; }
+uint32_t ReaderScreen::bookPageCount() const { return book ? book->pageCount() : 0; }
 
 void ReaderScreen::clampPage() {
   if (!book || book->indexedSpan() == 0) {
@@ -147,14 +147,15 @@ void ReaderScreen::onEnter() {
   if (book->openedPartial()) {
     page = book->showAt();
   } else if (page >= bookPageCount()) {
-    LOG_INF("RDR", "Saved page %lu past end (%u), clamping", static_cast<unsigned long>(page), bookPageCount());
+    LOG_INF("RDR", "Saved page %lu past end (%lu), clamping", static_cast<unsigned long>(page),
+            static_cast<unsigned long>(bookPageCount()));
     page = bookPageCount() > 0 ? bookPageCount() - 1 : 0;
   }
   clampPage();
   snprintf(settings.lastBookPath, sizeof(settings.lastBookPath), "%s", bookPath);
   settings.save();
-  LOG_INF("RDR", "Open %s page %lu/%u '%s'", bookPath, static_cast<unsigned long>(page + 1), bookPageCount(),
-          book->title());
+  LOG_INF("RDR", "Open %s page %lu/%lu '%s'", bookPath, static_cast<unsigned long>(page + 1),
+          static_cast<unsigned long>(bookPageCount()), book->title());
   power::resetIdle();
   requestUpdate();
 }
@@ -204,10 +205,8 @@ void ReaderScreen::loop() {
   const int delta = input.consumeReaderPageDelta();
 
   if (delta > 0) {
-    const uint16_t count = bookPageCount();
-    const uint32_t maxForward = (count > 0 && page < static_cast<uint32_t>(count - 1))
-                                    ? static_cast<uint32_t>(count - 1) - page
-                                    : 0;
+    const uint32_t count = bookPageCount();
+    const uint32_t maxForward = (count > 0 && page < count - 1) ? (count - 1) - page : 0;
     const uint32_t step = std::min(static_cast<uint32_t>(delta), maxForward);
     if (step > 0) {
       const uint32_t target = page + step;
@@ -215,7 +214,7 @@ void ReaderScreen::loop() {
       const uint32_t indexedEnd = front + book->indexedSpan();
       if (target < front || target >= indexedEnd) {
         const uint32_t atom = book->atomForPage(page);
-        const uint16_t frontBefore = book->pagesBefore();
+        const uint32_t frontBefore = book->pagesBefore();
         lastOpenProgressMs = 0;
         if (book->ensureGlobal(target, &ReaderScreen::onOpenProgress, this)) {
           if (book->pagesBefore() != frontBefore) {
@@ -242,7 +241,7 @@ void ReaderScreen::loop() {
       const uint32_t front = book->pagesBefore();
       if (target < front) {
         const uint32_t atom = book->atomForPage(page);
-        const uint16_t frontBefore = book->pagesBefore();
+        const uint32_t frontBefore = book->pagesBefore();
         lastOpenProgressMs = 0;
         if (book->ensureGlobal(target, &ReaderScreen::onOpenProgress, this)) {
           if (book->pagesBefore() != frontBefore) {
@@ -263,7 +262,7 @@ void ReaderScreen::loop() {
     }
   }
   if (moved) {
-    LOG_DBG("RDR", "Page %lu/%u", static_cast<unsigned long>(page + 1), bookPageCount());
+    LOG_DBG("RDR", "Page %lu/%lu", static_cast<unsigned long>(page + 1), static_cast<unsigned long>(bookPageCount()));
     saveProgress();
     requestUpdate();
   } else if (painted && input.queuedPageDelta() == 0 && !input.isAnyPressed() && book &&
@@ -344,7 +343,8 @@ void ReaderScreen::jumpToPage(const uint32_t targetPage) {
   page = target;
   clampPage();
   pagesUntilFull = 1;
-  LOG_INF("RDR", "Jumped to page %lu/%u", static_cast<unsigned long>(page + 1), bookPageCount());
+  LOG_INF("RDR", "Jumped to page %lu/%lu", static_cast<unsigned long>(page + 1),
+          static_cast<unsigned long>(bookPageCount()));
   saveProgress();
   requestUpdate();
 }
@@ -362,8 +362,8 @@ void ReaderScreen::openChapter(const uint16_t chapterIndex) {
   page = target;
   clampPage();
   pagesUntilFull = 1;
-  LOG_INF("RDR", "Chapter %u page %lu/%u", static_cast<unsigned>(chapterIndex), static_cast<unsigned long>(page + 1),
-          bookPageCount());
+  LOG_INF("RDR", "Chapter %u page %lu/%lu", static_cast<unsigned>(chapterIndex), static_cast<unsigned long>(page + 1),
+          static_cast<unsigned long>(bookPageCount()));
   saveProgress();
   requestUpdate();
 }
@@ -384,7 +384,8 @@ void ReaderScreen::render() {
   }
   painted = true;
   const unsigned long blitMs = millis() - blitStart;
-  LOG_DBG("RDR", "Blit page %lu/%u %lums", static_cast<unsigned long>(page + 1), bookPageCount(), blitMs);
+  LOG_DBG("RDR", "Blit page %lu/%lu %lums", static_cast<unsigned long>(page + 1),
+          static_cast<unsigned long>(bookPageCount()), blitMs);
   if (power::tiltLocked()) {
     power::paintGyroOffMarker();
   }

@@ -471,7 +471,8 @@ bool TypesetBook::open(const char* path, ts::EpubBook::ProgressFn progress, void
   suspendIndex();
   opened = true;
   error = "";
-  LOG_INF("TS", "time index %lums partial=%d pages=%u/%u", millis() - tIdx, partialOpen ? 1 : 0, nPages, pageCount());
+  LOG_INF("TS", "time index %lums partial=%d pages=%lu/%lu", millis() - tIdx, partialOpen ? 1 : 0,
+          static_cast<unsigned long>(nPages), static_cast<unsigned long>(pageCount()));
   LOG_INF("TS", "Open %s pages=%u em=%u chapters=%u total %lums", filepath, pageCount(), layoutOpt.em,
           static_cast<unsigned>(chapters.size()), millis() - t0);
   return true;
@@ -596,7 +597,7 @@ bool TypesetBook::saveChapterSidecar() const {
     return false;
   }
   const uint32_t magic = 0x33544843u;  // CHT3
-  const uint16_t n = static_cast<uint16_t>(chapterMarks.size() > 512 ? 512 : chapterMarks.size());
+  const uint16_t n = static_cast<uint16_t>(chapterMarks.size() > kMaxChapters ? kMaxChapters : chapterMarks.size());
   if (f.write(&magic, 4) != 4 || f.write(&n, 2) != 2) {
     return false;
   }
@@ -622,7 +623,7 @@ bool TypesetBook::loadChapterSidecar() {
   }
   uint32_t magic = 0;
   uint16_t n = 0;
-  if (f.read(&magic, 4) != 4 || magic != 0x33544843u || f.read(&n, 2) != 2 || n > 512) {
+  if (f.read(&magic, 4) != 4 || magic != 0x33544843u || f.read(&n, 2) != 2 || n > kMaxChapters) {
     return false;
   }
   chapterMarks.clear();
@@ -685,11 +686,11 @@ void TypesetBook::applyChapters() {
     return;
   }
   uint8_t buf[7 * 32];
-  uint16_t page = 0;
+  uint32_t page = 0;
   size_t oi = 0;
   while (page < nPages && oi < order.size()) {
-    const uint16_t room = static_cast<uint16_t>(nPages - page);
-    const uint16_t want = room > 32 ? 32 : room;
+    const uint32_t room = nPages - page;
+    const uint16_t want = room > 32 ? 32 : static_cast<uint16_t>(room);
     const int got = indexFile.read(buf, static_cast<size_t>(want) * 7);
     if (got < 7) {
       break;
@@ -708,7 +709,7 @@ void TypesetBook::applyChapters() {
         if (markAt >= off) {
           break;
         }
-        chapters[order[oi]].startPage = page > 0 ? static_cast<uint16_t>(page - 1) : 0;
+        chapters[order[oi]].startPage = page > 0 ? page - 1 : 0;
         chapters[order[oi]].ready = true;
         ++oi;
       }
@@ -720,23 +721,22 @@ void TypesetBook::applyChapters() {
     const bool place =
         markAt != 0xFFFFFFFFu && markAt >= originAtom && (coversEnd || markAt < indexedAtom) && nPages > 0;
     if (place) {
-      chapters[order[oi]].startPage = static_cast<uint16_t>(nPages - 1);
+      chapters[order[oi]].startPage = nPages - 1;
       chapters[order[oi]].ready = true;
     }
     ++oi;
   }
-  const uint16_t last = static_cast<uint16_t>(nPages - 1);
+  const uint32_t last = nPages - 1;
   for (size_t i = 0; i < chapters.size(); ++i) {
     if (!chapters[i].ready) {
       continue;
     }
-    uint16_t end = last;
+    uint32_t end = last;
     for (size_t j = i + 1; j < chapters.size(); ++j) {
       if (!chapters[j].ready) {
         continue;
       }
-      end = chapters[j].startPage > chapters[i].startPage ? static_cast<uint16_t>(chapters[j].startPage - 1)
-                                                         : chapters[i].startPage;
+      end = chapters[j].startPage > chapters[i].startPage ? chapters[j].startPage - 1 : chapters[i].startPage;
       break;
     }
     chapters[i].endPage = end;
@@ -745,10 +745,10 @@ void TypesetBook::applyChapters() {
     if (!ch.ready) {
       continue;
     }
-    const uint32_t start = static_cast<uint32_t>(ch.startPage) + frontPages;
-    const uint32_t end = static_cast<uint32_t>(ch.endPage) + frontPages;
-    ch.startPage = static_cast<uint16_t>(start > 65535u ? 65535u : start);
-    ch.endPage = static_cast<uint16_t>(end > 65535u ? 65535u : end);
+    const uint32_t start = ch.startPage + frontPages;
+    const uint32_t end = ch.endPage + frontPages;
+    ch.startPage = start > kMaxPages ? kMaxPages : start;
+    ch.endPage = end > kMaxPages ? kMaxPages : end;
   }
   LOG_INF("TS", "Chapters %u", static_cast<unsigned>(chapters.size()));
 }
@@ -775,7 +775,7 @@ bool TypesetBook::atomCacheFresh() const {
     }
   }
   // A cache-clear used to leave a file of page-breaks, about one byte each.
-  // A real cover book is that small too, and its PIC3 header says so.
+  // A real cover book is that small too, and its PIC4 header says so.
   // A resumed slice is also small until the next chapter is appended.
   if (!cursorOk && (endsWithI(filepath, ".epub") || isPalmBook(filepath)) && sourceSize < 2048 &&
       !pictureSidecarFresh(picturePath, static_cast<uint16_t>(layoutOpt.width),
@@ -862,7 +862,7 @@ bool TypesetBook::appendPage(const uint32_t off, const uint8_t mode, const uint1
   indexBufN = static_cast<uint16_t>(indexBufN + 7);
   ++nPages;
   if ((nPages % 1024) == 0) {
-    LOG_INF("TS", "index %u", nPages);
+    LOG_INF("TS", "index %lu", static_cast<unsigned long>(nPages));
   }
   return true;
 }

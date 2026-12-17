@@ -18,7 +18,7 @@
 
 ChapterSelectionScreen::ChapterSelectionScreen(Gfx& gfx, MappedInput& input, ReaderScreen& reader,
                                                const std::vector<ts::ChapterInfo>& chapterList,
-                                               const uint32_t currentPage, const uint16_t pageCount)
+                                               const uint32_t currentPage, const uint32_t pageCount)
     : Screen("Chapters", gfx, input),
       reader(reader),
       chapters(chapterList),
@@ -99,7 +99,8 @@ void ChapterSelectionScreen::render() {
   char label[192];
   auto fillLabel = [&](const int i) {
     if (i == 0) {
-      snprintf(label, sizeof(label), uiText::goToPageRange, static_cast<unsigned long>(currentPage + 1), pageCount);
+      snprintf(label, sizeof(label), uiText::goToPageRange, static_cast<unsigned long>(currentPage + 1),
+               static_cast<unsigned long>(pageCount));
     } else {
       const ts::ChapterInfo& chapter = chapters[static_cast<size_t>(i - 1)];
       if (!chapter.ready) {
@@ -109,10 +110,11 @@ void ChapterSelectionScreen::render() {
           snprintf(label, sizeof(label), uiText::chapterNamedOnly, chapter.name.c_str());
         }
       } else if (chapter.name.empty()) {
-        snprintf(label, sizeof(label), uiText::chapterN, i, chapter.startPage + 1, chapter.endPage + 1);
+        snprintf(label, sizeof(label), uiText::chapterN, i, static_cast<unsigned long>(chapter.startPage + 1),
+                 static_cast<unsigned long>(chapter.endPage + 1));
       } else {
-        snprintf(label, sizeof(label), uiText::chapterNamed, chapter.name.c_str(), chapter.startPage + 1,
-                 chapter.endPage + 1);
+        snprintf(label, sizeof(label), uiText::chapterNamed, chapter.name.c_str(),
+                 static_cast<unsigned long>(chapter.startPage + 1), static_cast<unsigned long>(chapter.endPage + 1));
       }
     }
     label[utf8SafeTruncateBuffer(label, static_cast<int>(strlen(label)))] = '\0';

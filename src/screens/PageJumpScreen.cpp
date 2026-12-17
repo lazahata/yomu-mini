@@ -19,13 +19,13 @@ constexpr int kGridRows = 2;
 }  // namespace
 
 PageJumpScreen::PageJumpScreen(Gfx& gfx, MappedInput& input, ReaderScreen& reader, const uint32_t currentPage,
-                               const uint16_t pageCount)
+                               const uint32_t pageCount)
     : Screen("Page jump", gfx, input),
       reader(reader),
       currentPage(currentPage),
       pageCount(pageCount) {
-  char buf[8];
-  snprintf(buf, sizeof(buf), "%u", pageCount);
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%lu", static_cast<unsigned long>(pageCount));
   maxDigits = strlen(buf);
 }
 
@@ -54,8 +54,9 @@ void PageJumpScreen::activateKey() {
     finish(2);
     return;
   }
-  long value = strtol(digits.c_str(), nullptr, 10);
-  value = std::max<long>(1, std::min<long>(value, pageCount));
+  unsigned long value = strtoul(digits.c_str(), nullptr, 10);
+  const unsigned long maxPage = static_cast<unsigned long>(pageCount);
+  value = std::max<unsigned long>(1, std::min<unsigned long>(value, maxPage));
   reader.jumpToPage(static_cast<uint32_t>(value - 1));
   finish(2);
 }
@@ -98,7 +99,8 @@ void PageJumpScreen::render() {
   gfx.drawCenteredText(FONT_UI_BOLD, 8, uiText::goToPage);
 
   char field[32];
-  snprintf(field, sizeof(field), "%s / %u", digits.empty() ? "_" : digits.c_str(), pageCount);
+  snprintf(field, sizeof(field), "%s / %lu", digits.empty() ? "_" : digits.c_str(),
+           static_cast<unsigned long>(pageCount));
   gfx.fillRect(24, 40, gfx.width() - 48, gfx.lineHeight(FONT_UI) + 12, false);
   gfx.drawText(FONT_UI, 32, 48, field);
 

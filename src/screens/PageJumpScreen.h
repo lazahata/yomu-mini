@@ -13,7 +13,7 @@ class ReaderScreen;
 class PageJumpScreen final : public Screen {
   ReaderScreen& reader;
   uint32_t currentPage;
-  uint16_t pageCount;
+  uint32_t pageCount;
   std::string digits;
   size_t maxDigits;
 
@@ -24,7 +24,7 @@ class PageJumpScreen final : public Screen {
   void activateKey();
 
  public:
-  PageJumpScreen(Gfx& gfx, MappedInput& input, ReaderScreen& reader, uint32_t currentPage, uint16_t pageCount);
+  PageJumpScreen(Gfx& gfx, MappedInput& input, ReaderScreen& reader, uint32_t currentPage, uint32_t pageCount);
   void loop() override;
   void render() override;
 };

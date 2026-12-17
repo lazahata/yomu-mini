@@ -12,8 +12,8 @@ The reader is split into three stages: `lib/ingest/` (unpacking to `Atom` IR + 1
 Keep filename prefixes collision-free (all hashed by FNV-1a of the book path):
 
 - `a_<hash>.bin` / `b_<hash>.bin` — atom stream (`IRAF`, `ts::kAtomMagic` `0x46415249`). Carries bold, em-scale, `box` (囲み罫 id), `shade`, `rulePx`/`ruleEm`/`ruleRoot`/`ruleSides`, `family` (0 body, 2 gothic), and column break gaps.
-- `i_<hash>.bin` — 1-bit dithered picture sidecar (`PIC3`, `ts::kPictureMagic`).
-- `t_<book>_<face>.bin` — page index (`TID9` finished, `TIDA` partial; 7-byte records). Page indexes stay on SD; never hold a RAM vector per page.
+- `i_<hash>.bin` — 1-bit dithered picture sidecar (`PIC4`, `ts::kPictureMagic`).
+- `t_<book>_<face>.bin` — page index (`TID9` finished, `TIDB` partial; 7-byte records). Page indexes stay on SD; never hold a RAM vector per page.
 - `c_<hash>.bin` — chapter sidecar (`CHT3`).
 - `s_<hash>.bin` — incremental ingest cursor (`SPN1`).
 - `p_<hash>.bin` — **reading progress** (`ReaderScreen.cpp`). Never reuse `p_` for ingest caches.
