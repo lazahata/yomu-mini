@@ -8,7 +8,7 @@ Example:
     .venv/bin/python tools/gen_ui_jp_font.py \\
         --ttf lib/EpdFont/fontsrc/NotoSansJP-Medium.otf \\
         --joyo tools/joyo_kanji.txt \\
-        --extra src/core/UiText.h \\
+        --extra src/ui/UiText.h \\
         --fallback-ttf lib/EpdFont/fontsrc/NotoSansSC-Medium.otf \\
         -o lib/EpdFont/builtinFonts/jp_12.cpp
 """
@@ -206,7 +206,7 @@ def main() -> int:
     if len(joyo) != 2136:
         print(f"warning: expected 2136 Jōyō kanji, got {len(joyo)}", file=sys.stderr)
 
-    extra_paths = [Path(p) for p in args.extra] or [Path("src/core/UiText.h")]
+    extra_paths = [Path(p) for p in args.extra] or [Path("src/ui/UiText.h")]
     for path in extra_paths:
         if not path.is_file():
             print(f"missing extra source: {path}", file=sys.stderr)

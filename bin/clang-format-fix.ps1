@@ -5,7 +5,7 @@
 .DESCRIPTION
     Formats all C/C++ source and header files in the repository, excluding
     generated, vendored, and build directories (third_party, builtinFonts,
-    hyphenation tries, uzlib, .pio, *.generated.h).
+    Miniz, .pio, *.generated.h).
 
     The clang-format binary path is resolved once and cached in
     bin/clang-format-fix.local. On first run it checks a default path,
@@ -96,8 +96,6 @@ $exclude = @(
     'lib\ingest\third_party'
     'lib\Miniz'
     'lib\EpdFont\builtinFonts'
-    'lib\Epub\Epub\hyphenation\generated'
-    'lib\uzlib'
     '.pio'
     '.venv'
 )

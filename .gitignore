@@ -11,7 +11,6 @@ build
 **/__pycache__/
 /compile_commands.json
 *.local*
-platformio.local.ini
 /managed_components
 /.dummy
 /dependencies.lock
@@ -20,8 +19,4 @@ platformio.local.ini
 .claude/*
 
 lib/EpdFont/fontsrc
-lib/EpdFont/scripts/downloaded_fonts/
-lib/EpdFont/scripts/instanced_fonts/
-lib/EpdFont/scripts/output/
-*.cpfont
 *.generated.h
