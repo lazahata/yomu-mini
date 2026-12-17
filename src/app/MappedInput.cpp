@@ -6,8 +6,10 @@
 #include "app/Power.h"
 #include "app/Settings.h"
 
-uint16_t MappedInput::pendingForwardTaps = 0;
-uint16_t MappedInput::pendingBackTaps = 0;
+uint16_t MappedInput::pendingRightTaps = 0;
+uint16_t MappedInput::pendingLeftTaps = 0;
+uint16_t MappedInput::pendingUpTaps = 0;
+uint16_t MappedInput::pendingDownTaps = 0;
 uint16_t MappedInput::pendingConfirmTaps = 0;
 uint16_t MappedInput::pendingCancelTaps = 0;
 
@@ -37,19 +39,25 @@ bool MappedInput::wasReleased(const Button button) const {
 
 void MappedInput::update() {
   gpio.update();
-  confirmLatched = gpio.wasReleased(HalGPIO::BTN_CONFIRM) || consumePendingConfirmTaps() > 0;
-  backLatched = gpio.wasReleased(HalGPIO::BTN_BACK) || consumePendingCancelTaps() > 0;
+  confirmLatched = gpio.wasReleased(HalGPIO::BTN_CONFIRM) || consumePending(pendingConfirmTaps) > 0;
+  backLatched = gpio.wasReleased(HalGPIO::BTN_BACK) || consumePending(pendingCancelTaps) > 0;
 }
 
 // Catch release edges the main loop misses during blocking refresh or background work.
 bool MappedInput::pollBusyTaps() {
   ::gpio.update();
   power::pollForHold(::gpio);
-  if (::gpio.wasReleased(HalGPIO::BTN_DOWN) || ::gpio.wasReleased(HalGPIO::BTN_RIGHT)) {
-    ++pendingForwardTaps;
+  if (::gpio.wasReleased(HalGPIO::BTN_RIGHT)) {
+    ++pendingRightTaps;
   }
-  if (::gpio.wasReleased(HalGPIO::BTN_LEFT) || ::gpio.wasReleased(HalGPIO::BTN_UP)) {
-    ++pendingBackTaps;
+  if (::gpio.wasReleased(HalGPIO::BTN_LEFT)) {
+    ++pendingLeftTaps;
+  }
+  if (::gpio.wasReleased(HalGPIO::BTN_UP)) {
+    ++pendingUpTaps;
+  }
+  if (::gpio.wasReleased(HalGPIO::BTN_DOWN)) {
+    ++pendingDownTaps;
   }
   if (::gpio.wasReleased(HalGPIO::BTN_CONFIRM)) {
     ++pendingConfirmTaps;
@@ -57,8 +65,8 @@ bool MappedInput::pollBusyTaps() {
   if (::gpio.wasReleased(HalGPIO::BTN_BACK)) {
     ++pendingCancelTaps;
   }
-  return pendingForwardTaps > 0 || pendingBackTaps > 0 || pendingConfirmTaps > 0 || pendingCancelTaps > 0 ||
-         ::gpio.isAnyPressed();
+  return pendingRightTaps > 0 || pendingLeftTaps > 0 || pendingUpTaps > 0 || pendingDownTaps > 0 ||
+         pendingConfirmTaps > 0 || pendingCancelTaps > 0 || ::gpio.isAnyPressed();
 }
 
 bool MappedInput::busyWaitPoll(int8_t /*busyPin*/, uint8_t /*busyLevel*/) {
@@ -68,39 +76,23 @@ bool MappedInput::busyWaitPoll(int8_t /*busyPin*/, uint8_t /*busyLevel*/) {
 
 void MappedInput::installBusyWaitPoll() { display.setBusyWaitSliceHook(&MappedInput::busyWaitPoll); }
 
-uint16_t MappedInput::consumePendingForwardTaps() {
-  const uint16_t n = pendingForwardTaps;
-  pendingForwardTaps = 0;
-  return n;
-}
-
-uint16_t MappedInput::consumePendingBackTaps() {
-  const uint16_t n = pendingBackTaps;
-  pendingBackTaps = 0;
-  return n;
-}
-
-uint16_t MappedInput::consumePendingConfirmTaps() {
-  const uint16_t n = pendingConfirmTaps;
-  pendingConfirmTaps = 0;
-  return n;
-}
-
-uint16_t MappedInput::consumePendingCancelTaps() {
-  const uint16_t n = pendingCancelTaps;
-  pendingCancelTaps = 0;
+uint16_t MappedInput::consumePending(uint16_t& counter) {
+  const uint16_t n = counter;
+  counter = 0;
   return n;
 }
 
 void MappedInput::resetPendingPageTaps() {
-  pendingForwardTaps = 0;
-  pendingBackTaps = 0;
+  pendingRightTaps = 0;
+  pendingLeftTaps = 0;
+  pendingUpTaps = 0;
+  pendingDownTaps = 0;
   pendingConfirmTaps = 0;
   pendingCancelTaps = 0;
 }
 
 int MappedInput::queuedPageDelta() const {
-  return static_cast<int>(pendingForwardTaps) - static_cast<int>(pendingBackTaps);
+  return static_cast<int>(pendingRightTaps) - static_cast<int>(pendingLeftTaps + pendingUpTaps + pendingDownTaps);
 }
 
 int MappedInput::consumeNavigationDelta() {
@@ -111,24 +103,25 @@ int MappedInput::consumeNavigationDelta() {
   if (wasReleased(Button::Left) || wasReleased(Button::Up)) {
     --delta;
   }
-  delta += static_cast<int>(consumePendingForwardTaps());
-  delta -= static_cast<int>(consumePendingBackTaps());
+  delta += static_cast<int>(consumePending(pendingRightTaps) + consumePending(pendingDownTaps));
+  delta -= static_cast<int>(consumePending(pendingLeftTaps) + consumePending(pendingUpTaps));
   return delta;
 }
 
 int MappedInput::consumeReaderPageDelta() {
   int delta = 0;
-  if (wasReleased(Button::Right) || wasReleased(Button::Down)) {
+  if (wasReleased(Button::Right)) {
     ++delta;
   }
-  if (wasReleased(Button::Left) || wasReleased(Button::Up)) {
+  if (wasReleased(Button::Left) || wasReleased(Button::Up) || wasReleased(Button::Down)) {
     --delta;
   }
   // Flick gesture pages forward only, regardless of flick direction.
   if (settings.tiltPageTurn && (halTiltSensor.wasTiltedForward() || halTiltSensor.wasTiltedBack())) {
     ++delta;
   }
-  delta += static_cast<int>(consumePendingForwardTaps());
-  delta -= static_cast<int>(consumePendingBackTaps());
+  delta += static_cast<int>(consumePending(pendingRightTaps));
+  delta -= static_cast<int>(consumePending(pendingLeftTaps) + consumePending(pendingUpTaps) +
+                            consumePending(pendingDownTaps));
   return delta;
 }

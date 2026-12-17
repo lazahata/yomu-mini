@@ -28,7 +28,7 @@ class MappedInput {
 
   // Net list/page delta from this frame's release edges plus taps drained during a blocking refresh.
   int consumeNavigationDelta();
-  // Reader paging. Down/Right forward, Up/Left back. The power button no longer pages
+  // Reader paging. Right forward, Left/Up/Down back. The power button no longer pages
   // (short press now toggles the gyroscope lock; see app/Power.h).
   int consumeReaderPageDelta();
 
@@ -36,10 +36,7 @@ class MappedInput {
   HalGPIO& gpio;
   uint8_t map(Button button) const;
 
-  uint16_t consumePendingForwardTaps();
-  uint16_t consumePendingBackTaps();
-  static uint16_t consumePendingConfirmTaps();
-  static uint16_t consumePendingCancelTaps();
+  static uint16_t consumePending(uint16_t& counter);
 
   // Latched once per update() so any screen can check Confirm/Back release any
   // number of times this tick and get a consistent answer, including releases
@@ -49,8 +46,10 @@ class MappedInput {
 
   // Hook has no instance, so tap counters are static (one MappedInput exists).
   static bool busyWaitPoll(int8_t busyPin, uint8_t busyLevel);
-  static uint16_t pendingForwardTaps;
-  static uint16_t pendingBackTaps;
+  static uint16_t pendingRightTaps;
+  static uint16_t pendingLeftTaps;
+  static uint16_t pendingUpTaps;
+  static uint16_t pendingDownTaps;
   static uint16_t pendingConfirmTaps;
   static uint16_t pendingCancelTaps;
 };
