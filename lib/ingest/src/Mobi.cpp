@@ -696,6 +696,7 @@ bool loadIndex(HalFile& src, const RecTable& recs, uint32_t idx, IdxEnt* ents, u
     t.end = main[headerLen + at + 3];
   }
   for (uint32_t r = 0; r < indexCount; ++r) {
+    yield();
     const uint32_t ri = idx + 1 + r;
     if (ri >= recs.n) {
       break;
@@ -1147,6 +1148,7 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
       }
       free(hr);
       for (uint32_t i = 1; i < head.huffCount && i < recs.n - head.huffRec; ++i) {
+        yield();
         uint8_t* cd = recs.read(src, static_cast<uint16_t>(head.huffRec + i));
         if (!cd || recs.len[head.huffRec + i] < 4 || memcmp(cd, "CDIC", 4) != 0) {
           free(cd);
@@ -1372,6 +1374,7 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
     HalFile rawIn;
     Storage.openFileForRead("MOBI", rawPath, rawIn);
     for (uint16_t i = 0; i < npart; ++i) {
+      yield();
       uint32_t totalFr = parts[i].skelLen;
       bool partTooBig = totalFr > kMaxPart;
       for (uint16_t k = 0; !partTooBig && k < parts[i].nfrag; ++k) {
@@ -1396,6 +1399,9 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
       }
       uint32_t base = parts[i].skelOff + parts[i].skelLen;
       for (uint16_t k = 0; k < parts[i].nfrag && cur < totalFr; ++k) {
+        if ((k & 15u) == 0) {
+          yield();
+        }
         const Frag& fr = frags[parts[i].frag0 + k];
         uint32_t ins = fr.insert >= parts[i].skelOff ? fr.insert - parts[i].skelOff : cur;
         if (ins > cur) {
@@ -1463,6 +1469,9 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
             out.write(rule.cls, sizeof rule.cls) == sizeof rule.cls && out.write(tail, sizeof tail) == sizeof tail;
     }
     for (uint16_t i = 0; wok && i < npart; ++i) {
+      if ((i & 31u) == 0) {
+        yield();
+      }
       const uint8_t tn = static_cast<uint8_t>(strlen(parts[i].title) > 79 ? 79 : strlen(parts[i].title));
       wok = wu32(parts[i].skelOff) && wu32(parts[i].skelLen) && wu16(parts[i].nfrag) && out.write(&tn, 1) == 1 &&
             (tn == 0 || out.write(parts[i].title, tn) == tn);
@@ -1584,6 +1593,9 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
     }
     uint16_t fragFill = 0;
     for (uint16_t i = 0; i < plan.npart; ++i) {
+      if ((i & 31u) == 0) {
+        yield();
+      }
       uint8_t tn = 0;
       if (pf.read(b4, 4) != 4) {
         error = "mobi";
