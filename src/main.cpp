@@ -79,6 +79,12 @@ static void setupDisplayAndFonts() {
   gfx.setFallbackFont(&uiJpFont);
 }
 
+static bool runningSlotPendingVerify() {
+  const esp_partition_t* run = esp_ota_get_running_partition();
+  esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+  return run && esp_ota_get_state_partition(run, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
 static void appSetup() {
   (void)esp_task_wdt_add(nullptr);
 
@@ -105,48 +111,52 @@ static void appSetup() {
   LOG_INF("MAIN", "SD ready");
   migrateDataDir();
   sdlog::begin();
-
   HalSystem::checkPanic();
+
+  // Sample buttons on every boot reason so Recovery (side-right / BTN_DOWN)
+  // works after panics, watchdog resets, software restarts, and USB boots,
+  // before settings/fonts load or USB-power sleep runs.
+  if (wakeupReason == HalGPIO::WakeupReason::PowerButton) {
+    LOG_INF("MAIN", "Power wake, waiting for button release");
+    power::noteWakeHold();
+    const unsigned long settleStart = millis();
+    while (millis() - settleStart < 500) {
+      feedLoopWDT();
+      gpio.update();
+      delay(10);
+    }
+  } else {
+    for (int i = 0; i < 4; ++i) {
+      feedLoopWDT();
+      gpio.update();
+      delay(10);
+    }
+  }
+
+  // Side-left is GPIO0, an ESP32-S3 strap. Recovery is the side-right key.
+  if (gpio.isPressed(HalGPIO::BTN_DOWN)) {
+    LOG_INF("MAIN", "Recovery firmware mode (DOWN)");
+    setupDisplayAndFonts();
+    screenManager.goToFirmwareUpdate(true);
+    return;
+  }
+
+  if (wakeupReason == HalGPIO::WakeupReason::AfterUSBPower && !gpio.isPressed(HalGPIO::BTN_POWER) &&
+      !runningSlotPendingVerify()) {
+    LOG_INF("MAIN", "USB-power wake, sleeping");
+    sdlog::flush();
+    powerManager.startDeepSleep(gpio);
+  }
+
   settings.load();
   ReadingFont::migrate();
   wifiCredentials.load();
-
-  bool recoveryFirmware = false;
-  switch (wakeupReason) {
-    case HalGPIO::WakeupReason::PowerButton: {
-      LOG_INF("MAIN", "Power wake, waiting for button release");
-      power::noteWakeHold();
-      const unsigned long settleStart = millis();
-      while (millis() - settleStart < 500) {
-        gpio.update();
-        delay(10);
-      }
-      // Side-left is GPIO0, an ESP32-S3 strap. Recovery is the side-right key.
-      if (gpio.isPressed(HalGPIO::BTN_DOWN)) {
-        recoveryFirmware = true;
-        LOG_INF("MAIN", "Recovery firmware mode (DOWN + POWER)");
-      }
-      break;
-    }
-    case HalGPIO::WakeupReason::AfterUSBPower:
-      LOG_INF("MAIN", "USB-power wake, sleeping");
-      sdlog::flush();
-      powerManager.startDeepSleep(gpio);
-      break;
-    default:
-      break;
-  }
 
   setupDisplayAndFonts();
   display.setInverted(settings.nightMode != 0);
   LOG_INF("MAIN", "Display up night=%u", settings.nightMode);
   // Cancel pending OTA rollback once storage and display are confirmed healthy.
   esp_ota_mark_app_valid_cancel_rollback();
-
-  if (recoveryFirmware) {
-    screenManager.goToFirmwareUpdate(true);
-    return;
-  }
 
   if (wakeupReason == HalGPIO::WakeupReason::PowerButton && settings.lastBookPath[0] != '\0' &&
       Storage.exists(settings.lastBookPath) && TypesetBook::hasBookExt(settings.lastBookPath)) {

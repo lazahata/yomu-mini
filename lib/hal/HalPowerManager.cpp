@@ -3,6 +3,7 @@
 #include <HalTime.h>
 #include <Logging.h>
 #include <driver/gpio.h>
+#include <driver/rtc_io.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
 #include <esp_wifi.h>
@@ -224,6 +225,9 @@ void HalPowerManager::startDeepSleep(HalGPIO& /*gpio*/) const {
     delay(50);
   }
 
+  const auto pwrPin = static_cast<gpio_num_t>(x4c::kBtnPower);
+  rtc_gpio_pullup_en(pwrPin);
+  rtc_gpio_pulldown_dis(pwrPin);
   esp_sleep_enable_ext1_wakeup(1ULL << x4c::kBtnPower, ESP_EXT1_WAKEUP_ANY_LOW);
   esp_sleep_config_gpio_isolate();
   gpio_deep_sleep_hold_en();

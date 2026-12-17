@@ -3,6 +3,7 @@
 #include <HalTime.h>
 #include <Logging.h>
 #include <driver/gpio.h>
+#include <driver/rtc_io.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
 #include <nvs.h>
@@ -210,6 +211,7 @@ void HalGPIO::begin() {
   x4c::detectDisplayController();
 
   // Configure all 7 discrete active-LOW buttons with internal pull-up.
+  rtc_gpio_deinit(static_cast<gpio_num_t>(x4c::kBtnPower));
   uint64_t btnMask = 0;
   for (const int8_t pin : kButtonPins) {
     btnMask |= (1ULL << pin);
@@ -287,7 +289,8 @@ HalGPIO::WakeupReason HalGPIO::getWakeupReason() const {
   if (wakeupCause == ESP_SLEEP_WAKEUP_UNDEFINED && resetReason == ESP_RST_POWERON && !usbConnected) {
     return WakeupReason::PowerButton;
   }
-  if (wakeupCause == ESP_SLEEP_WAKEUP_UNDEFINED && resetReason == ESP_RST_UNKNOWN && usbConnected) {
+  if (wakeupCause == ESP_SLEEP_WAKEUP_UNDEFINED &&
+      (resetReason == ESP_RST_USB || resetReason == ESP_RST_UNKNOWN) && usbConnected) {
     return WakeupReason::AfterFlash;
   }
   if (wakeupCause == ESP_SLEEP_WAKEUP_UNDEFINED && resetReason == ESP_RST_POWERON && usbConnected) {

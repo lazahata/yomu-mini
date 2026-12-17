@@ -187,6 +187,7 @@ void EpdBus::waitBusy(const char* tag) {
 
   if (_busy == BusyPolarity::ActiveHigh) {
     while (readPin(_pins.busy) == 1) {
+      feedLoopWDT();
       busyIdle(longWait, 1, 1);
       if (!longWait && millis() - start > BUSY_WAIT_HOOK_THRESHOLD_MS) {
         longWait = true;
@@ -196,6 +197,7 @@ void EpdBus::waitBusy(const char* tag) {
   } else {
     delay(1);
     while (readPin(_pins.busy) == 0) {
+      feedLoopWDT();
       busyIdle(longWait, 0, 1);
       if (!longWait && millis() - start > BUSY_WAIT_HOOK_THRESHOLD_MS) {
         longWait = true;

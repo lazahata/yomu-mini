@@ -4,6 +4,7 @@
 #include <HalTime.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <esp_app_desc.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <esp_rom_crc.h>
@@ -21,10 +22,12 @@ constexpr size_t kShaTrailer = 32;
 constexpr uint8_t kMagic = 0xE9;
 constexpr uint8_t kChecksumSeed = 0xEF;
 constexpr uint8_t kMaxSegments = 16;
-constexpr uint32_t kAppDescMagic = 0xABCD5432u;  // ESP_APP_DESC_MAGIC_WORD
-constexpr size_t kAppDescSize = 256;             // sizeof(esp_app_desc_t)
+constexpr uint32_t kAppDescMagic = ESP_APP_DESC_MAGIC_WORD;
+constexpr size_t kAppDescSize = sizeof(esp_app_desc_t);
+static_assert(kAppDescSize == 256, "esp_app_desc_t must be 256 bytes");
 constexpr size_t kBlk = 64 * 1024;
 constexpr uint32_t kOtaImgNew = 0;
+constexpr uint32_t kOtaImgValid = 2;
 constexpr uint32_t kOtaImgInvalid = 3;
 constexpr uint32_t kOtaImgAborted = 4;
 
@@ -79,8 +82,8 @@ const char* checkImageHeader(const uint8_t header[kHeader], uint8_t* outSegCount
   if (segCount == 0 || segCount > kMaxSegments) {
     return "invalid firmware";
   }
-  if (header[23] != 1) {
-    LOG_ERR("FW", "missing appended SHA256 (flag=%u)", static_cast<unsigned>(header[23]));
+  if (header[23] > 1) {
+    LOG_ERR("FW", "invalid SHA256 flag (%u)", static_cast<unsigned>(header[23]));
     return "invalid firmware";
   }
   if (outSegCount) {
@@ -125,7 +128,7 @@ uint32_t seqCrc(uint32_t seq) {
   return esp_rom_crc32_le(UINT32_MAX, reinterpret_cast<const uint8_t*>(&seq), sizeof(seq));
 }
 
-bool switchBoot(const esp_partition_t* dest) {
+bool switchBoot(const esp_partition_t* dest, const bool enableRollback) {
   if (!dest) {
     return false;
   }
@@ -182,7 +185,10 @@ bool switchBoot(const esp_partition_t* dest) {
   OtaSelect next = {};
   next.otaSeq = newSeq;
   memset(next.seqLabel, 0xFF, sizeof(next.seqLabel));
-  next.otaState = kOtaImgNew;
+  // Only mark NEW (pending rollback verification) for yomu ESP-IDF images that
+  // call esp_ota_mark_app_valid_cancel_rollback(). Third-party / Arduino /
+  // stock images are marked VALID so a rollback bootloader never reverts them.
+  next.otaState = enableRollback ? kOtaImgNew : kOtaImgValid;
   next.crc = seqCrc(next.otaSeq);
 
   const int targetSlot = (activeIdx == 0) ? 1 : 0;
@@ -192,7 +198,8 @@ bool switchBoot(const esp_partition_t* dest) {
     LOG_ERR("FW", "otadata write failed");
     return false;
   }
-  LOG_INF("FW", "otadata seq=%u -> %s", static_cast<unsigned>(newSeq), dest->label);
+  LOG_INF("FW", "otadata seq=%u state=%u -> %s", static_cast<unsigned>(newSeq),
+          static_cast<unsigned>(next.otaState), dest->label);
   return true;
 }
 
@@ -205,9 +212,12 @@ sdUpdate::Check fail(sdUpdate::Check out, const char* error) {
 
 template <typename ReadFn>
 sdUpdate::Check validateImage(ReadFn& readFn, const size_t totalSize, const size_t limit, uint8_t* buf,
-                              const char* readErr, uint8_t* outSha) {
+                              const char* readErr, uint8_t* outSha, bool* outIsYomuIdf = nullptr) {
   sdUpdate::Check out;
   out.size = totalSize;
+  if (outIsYomuIdf) {
+    *outIsYomuIdf = false;
+  }
   if (out.size < kMinBytes) {
     return fail(out, "file too small");
   }
@@ -223,6 +233,7 @@ sdUpdate::Check validateImage(ReadFn& readFn, const size_t totalSize, const size
   if (const char* hdrErr = checkImageHeader(header, &segCount)) {
     return fail(out, hdrErr);
   }
+  const bool hasSha = header[23] == 1;
 
   mbedtls_sha256_context sha;
   mbedtls_sha256_init(&sha);
@@ -252,24 +263,27 @@ sdUpdate::Check validateImage(ReadFn& readFn, const size_t totalSize, const size
         LOG_ERR("FW", "First segment too small for app desc (%u)", static_cast<unsigned>(dataLen));
         return fail(out, "invalid firmware");
       }
-      uint32_t appMagic = 0;
-      if (!readFn(&appMagic, sizeof(appMagic))) {
+      esp_app_desc_t appDesc = {};
+      if (!readFn(&appDesc, kAppDescSize)) {
         return fail(out, readErr);
       }
-      if (appMagic != kAppDescMagic) {
-        LOG_ERR("FW", "Missing app desc magic (0x%08lX)", static_cast<unsigned long>(appMagic));
+      if (appDesc.magic_word != kAppDescMagic) {
+        LOG_ERR("FW", "Missing app desc magic (0x%08lX)", static_cast<unsigned long>(appDesc.magic_word));
         return fail(out, "invalid firmware");
       }
-      const auto* magicBytes = reinterpret_cast<const uint8_t*>(&appMagic);
-      mbedtls_sha256_update(&sha, magicBytes, sizeof(appMagic));
-      for (size_t b = 0; b < sizeof(appMagic); ++b) {
-        xorAccum ^= magicBytes[b];
+      if (outIsYomuIdf) {
+        *outIsYomuIdf = strncmp(appDesc.project_name, "yomu", sizeof(appDesc.project_name)) == 0;
       }
-      pos += sizeof(appMagic);
-      if (!feed(readFn, buf, dataLen - sizeof(appMagic), &xorAccum, &sha)) {
+      const auto* descBytes = reinterpret_cast<const uint8_t*>(&appDesc);
+      mbedtls_sha256_update(&sha, descBytes, kAppDescSize);
+      for (size_t b = 0; b < kAppDescSize; ++b) {
+        xorAccum ^= descBytes[b];
+      }
+      pos += kAppDescSize;
+      if (!feed(readFn, buf, dataLen - kAppDescSize, &xorAccum, &sha)) {
         return fail(out, readErr);
       }
-      pos += dataLen - sizeof(appMagic);
+      pos += dataLen - kAppDescSize;
     } else {
       if (!feed(readFn, buf, dataLen, &xorAccum, &sha)) {
         return fail(out, readErr);
@@ -279,7 +293,7 @@ sdUpdate::Check validateImage(ReadFn& readFn, const size_t totalSize, const size
   }
 
   const size_t padEnd = (pos + 16) & ~static_cast<size_t>(15);
-  const size_t expected = padEnd + kShaTrailer;
+  const size_t expected = padEnd + (hasSha ? kShaTrailer : 0);
   if (expected != out.size) {
     LOG_ERR("FW", "size mismatch expected=%u actual=%u", static_cast<unsigned>(expected),
             static_cast<unsigned>(out.size));
@@ -296,11 +310,13 @@ sdUpdate::Check validateImage(ReadFn& readFn, const size_t totalSize, const size
     return fail(out, "invalid firmware");
   }
   uint8_t computed[kShaTrailer];
-  uint8_t stored[kShaTrailer];
   mbedtls_sha256_finish(&sha, computed);
-  if (!readFn(stored, kShaTrailer) || memcmp(computed, stored, kShaTrailer) != 0) {
-    LOG_ERR("FW", "SHA256 mismatch");
-    return fail(out, "invalid firmware");
+  if (hasSha) {
+    uint8_t stored[kShaTrailer];
+    if (!readFn(stored, kShaTrailer) || memcmp(computed, stored, kShaTrailer) != 0) {
+      LOG_ERR("FW", "SHA256 mismatch");
+      return fail(out, "invalid firmware");
+    }
   }
   if (outSha) {
     memcpy(outSha, computed, kShaTrailer);
@@ -401,7 +417,8 @@ bool sdUpdate::flash(const char* path) {
   ScopedCleanup freeStreamSha([&]() { mbedtls_sha256_free(&streamSha); });
   mbedtls_sha256_starts(&streamSha, 0);
 
-  const size_t payloadBytes = totalSize - kShaTrailer;
+  const bool hasSha = prefix[23] == 1;
+  const size_t payloadBytes = hasSha ? (totalSize - kShaTrailer) : totalSize;
   LOG_INF("FW", "Flashing %s (%u bytes) -> %s", path, static_cast<unsigned>(totalSize), dest->label);
   size_t pos = 0;
   size_t erased = 0;
@@ -460,7 +477,9 @@ bool sdUpdate::flash(const char* path) {
     return true;
   };
   uint8_t flashDigest[kShaTrailer];
-  const Check verified = validateImage(readFlash, totalSize, dest->size, buf.get(), "write failed", flashDigest);
+  bool targetIsYomuIdf = false;
+  const Check verified =
+      validateImage(readFlash, totalSize, dest->size, buf.get(), "write failed", flashDigest, &targetIsYomuIdf);
   if (!verified.ok) {
     LOG_ERR("FW", "Flash read-back verify failed: %s", verified.error ? verified.error : "");
     return false;
@@ -471,7 +490,7 @@ bool sdUpdate::flash(const char* path) {
     return false;
   }
 
-  if (!switchBoot(dest)) {
+  if (!switchBoot(dest, targetIsYomuIdf)) {
     setError("write failed");
     return false;
   }

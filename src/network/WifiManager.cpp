@@ -111,11 +111,8 @@ void WifiManager::onEvent(void* arg, const char* base, const int32_t id, void* d
 
 bool WifiManager::ensureStarted() {
   if (!initialized) {
+    // Do NOT call nvs_flash_erase() on error: factory hw_calib/screenType lives in NVS.
     esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-      (void)nvs_flash_erase();
-      err = nvs_flash_init();
-    }
     if (err != ESP_OK) {
       LOG_ERR("WIFI", "nvs_flash_init failed (%d)", static_cast<int>(err));
       return false;

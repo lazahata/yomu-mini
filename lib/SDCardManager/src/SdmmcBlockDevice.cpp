@@ -59,6 +59,7 @@ bool SdmmcBlockDevice::begin() {
 
   esp_err_t mountErr = ESP_FAIL;
   for (int attempt = 0; attempt < 4; attempt++) {
+    feedLoopWDT();
     gpio_set_level(sdPwr, 1);
     delay(80);
     gpio_set_level(sdPwr, 0);

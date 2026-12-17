@@ -31,27 +31,43 @@ static portMUX_TYPE logMux = portMUX_INITIALIZER_UNLOCKED;
 
 namespace {
 
+bool s_usbTxStalled = false;
+
 void writeUsbSerial(const char* data, const size_t len) {
   if (!data || len == 0) {
     return;
   }
+  // If USB Serial/JTAG is unplugged or disabled by eFuse, avoid burning 1 ms
+  // per log line; resume immediately if the TX FIFO becomes writable again.
+  if (s_usbTxStalled) {
+    if (!usb_serial_jtag_ll_txfifo_writable()) {
+      return;
+    }
+    s_usbTxStalled = false;
+  }
   const auto* p = reinterpret_cast<const uint8_t*>(data);
   size_t off = 0;
-  // 1 ms total budget so an unplugged USB port never stalls the main loop.
+  // 1 ms total budget so an unplugged or eFuse-disabled USB port never stalls.
   const int64_t deadlineUs = esp_timer_get_time() + 1000;
   while (off < len) {
     if (!usb_serial_jtag_ll_txfifo_writable()) {
       if (esp_timer_get_time() >= deadlineUs) {
+        s_usbTxStalled = true;
         return;
       }
       continue;
     }
     const uint32_t chunk = (len - off > 64) ? 64u : static_cast<uint32_t>(len - off);
     const int wrote = usb_serial_jtag_ll_write_txfifo(p + off, chunk);
-    if (wrote > 0) {
-      off += static_cast<size_t>(wrote);
-      usb_serial_jtag_ll_txfifo_flush();
+    if (wrote <= 0) {
+      if (esp_timer_get_time() >= deadlineUs) {
+        s_usbTxStalled = true;
+        return;
+      }
+      continue;
     }
+    off += static_cast<size_t>(wrote);
+    usb_serial_jtag_ll_txfifo_flush();
   }
 }
 
