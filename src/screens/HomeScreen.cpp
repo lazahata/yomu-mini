@@ -65,6 +65,14 @@ void HomeScreen::loop() {
   }
   if (ui::applyDelta(index, input.consumeNavigationDelta(), itemCount)) {
     requestUpdate();
+  } else if (input.wasReleased(MappedInput::Button::Back)) {
+    if (itemCount == 4) {
+      cjk.close();
+      LOG_DBG("HOME", "Continue (back)");
+      if (!goToReader(settings.lastBookPath)) {
+        loadCjk();
+      }
+    }
   } else if (input.wasReleased(MappedInput::Button::Confirm)) {
     const bool hasContinue = itemCount == 4;
     // Item order: [Continue?], Browse, File Transfer, Settings.
