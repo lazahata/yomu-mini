@@ -1,6 +1,19 @@
 #ifndef MINIZ_EXPORT
 #define MINIZ_EXPORT
 #endif
+
+/* Avoid symbol collision with ESP32-S3 ROM's older miniz 1.x functions
+   (ROM tinfl_decompress expects an ~11 KB tinfl_decompressor, overflowing
+   miniz 3.1.2's ~8.4 KB struct and corrupting the heap). */
+#define tinfl_decompress yomu_tinfl_decompress
+#define tinfl_decompress_mem_to_heap yomu_tinfl_decompress_mem_to_heap
+#define tinfl_decompress_mem_to_mem yomu_tinfl_decompress_mem_to_mem
+#define tinfl_decompress_mem_to_callback yomu_tinfl_decompress_mem_to_callback
+#define tinfl_decompressor_alloc yomu_tinfl_decompressor_alloc
+#define tinfl_decompressor_free yomu_tinfl_decompressor_free
+#define mz_adler32 yomu_mz_adler32
+#define mz_crc32 yomu_mz_crc32
+#define mz_free yomu_mz_free
 /* miniz.c 3.1.2 - public domain deflate/inflate, zlib-subset, ZIP reading/writing/appending, PNG writing
    See "unlicense" statement at the end of this file.
    Rich Geldreich <richgel99@gmail.com>, last updated Oct. 13, 2013
