@@ -131,18 +131,20 @@ struct state {
 
 local int out_flush_old(struct state *s)
 {
-    unsigned long keep, can;
-
     if (s->flush == NULL)
         return 0;
-    keep = s->outlen;
-    /* Flush the slot we are about to overwrite (byte at outcnt - keep). */
-    can = s->outcnt >= keep ? s->outcnt - keep + 1 : 0;
-    while (s->flushed < can) {
+    /* Wait until the next write would overwrite an unflushed slot, then batch-
+       flush all completed bytes in the window (in 4 KB chunks). Reading does
+       not disturb the ring history needed by subsequent DEFLATE matches. */
+    if (s->outcnt - s->flushed < s->outlen)
+        return 0;
+    while (s->flushed < s->outcnt) {
         unsigned long idx = s->flushed % s->outlen;
         unsigned long n = s->outlen - idx;
-        if (n > can - s->flushed)
-            n = can - s->flushed;
+        if (n > s->outcnt - s->flushed)
+            n = s->outcnt - s->flushed;
+        if (n > 4096UL)
+            n = 4096UL;
         if (s->flush(s->out + idx, n, s->flush_user) != 0)
             return 1;
         s->flushed += n;
@@ -177,6 +179,8 @@ local int out_finish(struct state *s)
         unsigned long n = s->outlen - idx;
         if (n > s->outcnt - s->flushed)
             n = s->outcnt - s->flushed;
+        if (n > 4096UL)
+            n = 4096UL;
         if (s->flush(s->out + idx, n, s->flush_user) != 0)
             return 1;
         s->flushed += n;

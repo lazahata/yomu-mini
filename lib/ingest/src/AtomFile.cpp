@@ -239,8 +239,11 @@ void AtomReader::close() {
 }
 
 bool AtomReader::seek(const uint32_t byteOff) {
+  if (!file.seekSet(byteOff)) {
+    return false;
+  }
   pos = byteOff;
-  return file.seekSet(byteOff);
+  return true;
 }
 
 bool AtomReader::next(Atom& a) {
@@ -374,8 +377,12 @@ bool AtomReader::next(Atom& a) {
       a.cp = static_cast<uint32_t>(b[0] | (b[1] << 8));
       break;
     }
-    default:
+    case AtomKind::Gap:
+    case AtomKind::Space:
+    case AtomKind::PageBreak:
       break;
+    default:
+      return false;
   }
   return true;
 }

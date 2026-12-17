@@ -483,6 +483,306 @@ void testTtcUtil() {
   check(ttc::be32(vhdr + 20) == name2Off + vlen, "virtual table offset shifted by +vlen");
   f.close();
   Storage.remove(path);
+
+  // Crafted TTC with huge numFonts must not overflow 12 + faceIndex * 4.
+  {
+    uint8_t badTtc[24]{};
+    std::memcpy(badTtc, "ttcf", 4);
+    badTtc[5] = 1;
+    badTtc[8] = 0x40;
+    badTtc[9] = 0x00;
+    badTtc[10] = 0x00;
+    badTtc[11] = 0x01;
+    const char* badPath = "/.yomu/test_bad.ttc";
+    HalFile bf;
+    check(Storage.openFileForWrite("T", badPath, bf), "write bad ttc");
+    bf.write(badTtc, sizeof(badTtc));
+    bf.close();
+    check(Storage.openFileForRead("T", badPath, bf), "read bad ttc");
+    uint16_t outLen = 0;
+    check(!ttc::buildVirtualHeader(bf, sizeof(badTtc), 0x40000000u, vhdr, sizeof(vhdr), outLen),
+          "buildVirtualHeader rejects huge numFonts/faceIndex");
+    bf.close();
+    Storage.remove(badPath);
+  }
+}
+
+void testHtmlAndCssRegressions() {
+  // 1. HTML void elements (<br>, <hr>, <img ...>) without /> must not desync depth or leak styles.
+  {
+    const char* html = "<html><body><p><b>あ<br>い</b>う</p></body></html>";
+    std::vector<ts::Atom> atoms;
+    ts::AtomSink sink{};
+    sink.ctx = &atoms;
+    sink.emit = [](void* ctx, const ts::Atom& a, uint32_t) -> bool {
+      static_cast<std::vector<ts::Atom>*>(ctx)->push_back(a);
+      return true;
+    };
+    check(ts::htmlToAtoms(html, std::strlen(html), sink), "void-tag htmlToAtoms ok");
+    const ts::Atom* aI = nullptr;
+    const ts::Atom* aU = nullptr;
+    for (const auto& a : atoms) {
+      if (a.kind == ts::AtomKind::Ch && a.cp == 0x3044) aI = &a;
+      if (a.kind == ts::AtomKind::Ch && a.cp == 0x3046) aU = &a;
+    }
+    check(aI && (aI->emphasis & ts::kEmphasisBold) != 0, "char after <br> inside <b> stays bold");
+    check(aU && (aU->emphasis & ts::kEmphasisBold) == 0, "char after </b> does not leak bold");
+  }
+
+  // 2. 200 consecutive comments (no stack recursion) + odd-dash comment (<!--->) + entities.
+  {
+    std::string html = "<html><body><p>";
+    for (int i = 0; i < 200; ++i) {
+      html += "<!-- c -->";
+    }
+    html += "<!-- note --->Tom & Jerry &#x20B9F; &#0; &mdash;&hellip;</p></body></html>";
+    std::vector<ts::Atom> atoms;
+    ts::AtomSink sink{};
+    sink.ctx = &atoms;
+    sink.emit = [](void* ctx, const ts::Atom& a, uint32_t) -> bool {
+      static_cast<std::vector<ts::Atom>*>(ctx)->push_back(a);
+      return true;
+    };
+    check(ts::htmlToAtoms(html.c_str(), html.size(), sink), "comments & entities htmlToAtoms ok");
+    bool sawAmp = false;
+    bool sawJ = false;
+    bool sawExtB = false;
+    bool sawNul = false;
+    bool sawMdash = false;
+    bool sawHellip = false;
+    for (const auto& a : atoms) {
+      if (a.kind != ts::AtomKind::Ch) continue;
+      if (a.cp == '&') sawAmp = true;
+      if (a.cp == 'J') sawJ = true;
+      if (a.cp == 0x20B9Fu) sawExtB = true;
+      if (a.cp == 0) sawNul = true;
+      if (a.cp == 0x2014u) sawMdash = true;
+      if (a.cp == 0x2026u) sawHellip = true;
+    }
+    check(sawAmp && sawJ, "unescaped & preserves following text (Tom & Jerry)");
+    check(sawExtB, "4-byte numeric entity U+20B9F decoded");
+    check(!sawNul, "&#0; does not emit NUL atom");
+    check(sawMdash && sawHellip, "named entities &mdash; and &hellip; decoded");
+  }
+
+  // 3. FaceCss: unclosed '{' at EOF terminates cleanly, and -epub-border does not match border.
+  {
+    char css[] =
+        ".vendor { -epub-border: 2px solid #000; my-border: 2px solid #000; }\n"
+        ".unclosed { font-weight: bold;";
+    ts::FaceRule rules[16]{};
+    uint16_t nRules = 0;
+    ts::scanFaceCss(css, std::strlen(css), rules, nRules);
+    bool vendorMatched = false;
+    int unclosedCount = 0;
+    for (uint16_t i = 0; i < nRules; ++i) {
+      if (std::strcmp(rules[i].cls, "vendor") == 0) vendorMatched = true;
+      if (std::strcmp(rules[i].cls, "unclosed") == 0) ++unclosedCount;
+    }
+    check(!vendorMatched, "FaceCss ignores -epub-border / my-border");
+    check(unclosedCount == 1, "FaceCss unclosed block emits once");
+  }
+}
+
+void testMalformedInputs() {
+  // 1. Malformed EXIF with IFD offset = 0xFFFFFFFE must not OOB-read.
+  {
+    const uint8_t badJpeg[] = {
+        0xFF, 0xD8,
+        0xFF, 0xE1, 0x00, 0x10,
+        'E',  'x',  'i',  'f',  0x00, 0x00,
+        'M',  'M',  0x00, 0x2A,
+        0xFF, 0xFF, 0xFF, 0xFE,  // overflowing IFD0 offset
+        0xFF, 0xC0, 0x00, 0x0B,
+        0x08, 0x00, 0x10, 0x00, 0x20,
+        0x01, 0x01, 0x11, 0x00,
+        0xFF, 0xD9,
+    };
+    const char* path = "/.yomu/test_bad_exif.jpg";
+    HalFile f;
+    check(Storage.openFileForWrite("T", path, f), "write bad exif jpeg");
+    f.write(badJpeg, sizeof(badJpeg));
+    f.close();
+    check(Storage.openFileForRead("T", path, f), "read bad exif jpeg");
+    uint16_t w = 0, h = 0;
+    check(ts::imagePixelSize(f, w, h) && w == 32 && h == 16, "overflowing EXIF IFD safely ignored");
+    f.close();
+    Storage.remove(path);
+  }
+
+  // 2. Malformed ZIP with uncompSize = 0xFFFFFFFF must be rejected cleanly (no malloc(0) overflow).
+  {
+    // Minimal ZIP: 1 local header (30+5) + 1 central dir entry (46+5) + EOCD (22).
+    std::vector<uint8_t> z;
+    auto pushU16 = [&](uint16_t v) {
+      z.push_back(static_cast<uint8_t>(v & 0xFF));
+      z.push_back(static_cast<uint8_t>(v >> 8));
+    };
+    auto pushU32 = [&](uint32_t v) {
+      z.push_back(static_cast<uint8_t>(v & 0xFF));
+      z.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+      z.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+      z.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+    };
+    const char* name = "a.txt";
+    // Local file header
+    pushU32(0x04034B50u);
+    pushU16(20);
+    pushU16(0);
+    pushU16(0);  // stored
+    pushU16(0);
+    pushU16(0);
+    pushU32(0);
+    pushU32(0);
+    pushU32(0xFFFFFFFFu);  // malicious uncompSize
+    pushU16(5);
+    pushU16(0);
+    z.insert(z.end(), name, name + 5);
+    const uint32_t cdOff = static_cast<uint32_t>(z.size());
+    // Central directory header
+    pushU32(0x02014B50u);
+    pushU16(20);
+    pushU16(20);
+    pushU16(0);
+    pushU16(0);
+    pushU16(0);
+    pushU16(0);
+    pushU32(0);
+    pushU32(0);
+    pushU32(0xFFFFFFFFu);  // malicious uncompSize
+    pushU16(5);
+    pushU16(0);
+    pushU16(0);
+    pushU16(0);
+    pushU16(0);
+    pushU32(0);
+    pushU32(0);
+    z.insert(z.end(), name, name + 5);
+    const uint32_t cdSize = static_cast<uint32_t>(z.size()) - cdOff;
+    // EOCD
+    pushU32(0x06054B50u);
+    pushU16(0);
+    pushU16(0);
+    pushU16(1);
+    pushU16(1);
+    pushU32(cdSize);
+    pushU32(cdOff);
+    pushU16(0);
+
+    const char* path = "/.yomu/test_bad.zip";
+    HalFile f;
+    check(Storage.openFileForWrite("T", path, f), "write bad zip");
+    f.write(z.data(), z.size());
+    f.close();
+    ts::ZipArchive zip;
+    check(zip.open(path), "open bad zip");
+    const ts::ZipArchive::Entry* e = zip.find("a.txt");
+    check(e != nullptr, "find bad zip entry");
+    if (e) {
+      size_t outLen = 0;
+      uint8_t* p = zip.extract(*e, &outLen);
+      check(p == nullptr, "ZipArchive::extract rejects uncompSize=0xFFFFFFFF");
+      std::free(p);
+    }
+    zip.close();
+    Storage.remove(path);
+  }
+
+  // 3. Unknown AtomKind in AtomFile must return false instead of bogus atom.
+  {
+    const char* path = "/.yomu/test_bad_atom.bin";
+    const uint8_t badAtom[] = {'I', 'R', 'A', 'F', 0xFF};
+    HalFile f;
+    check(Storage.openFileForWrite("T", path, f), "write bad atom");
+    f.write(badAtom, sizeof(badAtom));
+    f.close();
+    ts::AtomReader r;
+    check(r.open(path), "open bad atom");
+    ts::Atom a{};
+    check(!r.next(a), "AtomReader::next rejects unknown AtomKind 0xFF");
+    r.close();
+    Storage.remove(path);
+  }
+}
+
+void testTextIrAndLayoutRegressions() {
+  // 1. TextIr: 8-kanji explicit ruby base + invalid UTF-8 continuation preserving ASCII + long heading ColumnBreak.
+  {
+    const char* path = "/.yomu/test_textir_reg.txt";
+    std::string txt = "｜一二三四五六七八《るび》\n";
+    txt.push_back(static_cast<char>(0xE3));  // truncated 3-byte sequence followed by ASCII 'A'
+    txt.push_back('A');
+    txt += "\n［＃大見出し］一二三四五六七八九十甲乙丙丁戊己庚辛壬癸一二三四五六七八九十甲乙丙丁［＃大見出し終わり］\n";
+    HalFile f;
+    check(Storage.openFileForWrite("T", path, f), "write textir regression txt");
+    f.write(txt.data(), txt.size());
+    f.close();
+
+    check(Storage.openFileForRead("T", path, f), "read textir regression txt");
+    ts::Utf8AtomReader reader;
+    reader.bind(&f);
+    bool sawRuby = false;
+    bool sawAsciiA = false;
+    bool sawHeadingOpen = false;
+    bool sawHeadingClose = false;
+    ts::Atom a{};
+    uint32_t pos = 0;
+    while (reader.next(a, pos)) {
+      if (a.rubyCount > 0) sawRuby = true;
+      if (a.kind == ts::AtomKind::Ch && a.cp == 'A') sawAsciiA = true;
+      if (a.kind == ts::AtomKind::ColumnBreak) {
+        if (a.cp == 1) {
+          sawHeadingOpen = true;
+        } else if (sawHeadingOpen && a.cp == 0) {
+          sawHeadingClose = true;
+        }
+      }
+    }
+    check(sawRuby, "TextIr parses 8-kanji explicit ruby");
+    check(sawAsciiA, "TextIr bad UTF-8 continuation does not swallow trailing ASCII 'A'");
+    check(sawHeadingOpen && sawHeadingClose, "TextIr long heading preserves opening and closing ColumnBreak");
+    f.close();
+    Storage.remove(path);
+  }
+
+  // 2. Layout: ColumnBreak indent preserved across page break, and huge startEm clamped without int16 wrap.
+  {
+    ts::LayoutOptions opt{};
+    opt.width = 120;
+    opt.height = 120;
+    opt.em = 20;
+    opt.mode = ts::WritingMode::VerticalRl;
+
+    ts::PageLayouter lay;
+    lay.begin(opt);
+    ts::Atom brk{};
+    brk.kind = ts::AtomKind::ColumnBreak;
+    brk.startEm = 2;  // 40px indent
+    lay.feed(brk, 0);
+    bool committed = false;
+    for (uint32_t i = 0; i < 60; ++i) {
+      if (lay.feed(makeCh(0x3042), i + 1)) {
+        committed = true;
+        break;
+      }
+    }
+    check(committed, "indented block fills first page");
+    lay.feed(makeCh(0x3044), 100);
+    check(lay.finish() && lay.pageGlyphCount() > 0, "second page commits");
+    if (lay.pageGlyphCount() > 0) {
+      check(lay.page()[0].y >= 40, "indented block preserves indent on next page");
+    }
+
+    // Large startEm must clamp cleanly (never wrap negative in int16_t).
+    lay.begin(opt);
+    ts::Atom hugeBrk{};
+    hugeBrk.kind = ts::AtomKind::ColumnBreak;
+    hugeBrk.startEm = 250;
+    lay.feed(hugeBrk, 0);
+    lay.feed(makeCh(0x3042), 1);
+    check(lay.finish() && lay.pageGlyphCount() == 1 && lay.page()[0].y >= 0,
+          "large startEm clamps cleanly without negative int16 wrap");
+  }
 }
 
 }  // namespace
@@ -497,6 +797,9 @@ int main() {
   testMarginLayout();
   testMinimalMobi();
   testTtcUtil();
+  testHtmlAndCssRegressions();
+  testMalformedInputs();
+  testTextIrAndLayoutRegressions();
   if (g_fails != 0) {
     std::fprintf(stderr, "FAILED (%d)\n", g_fails);
     return 1;

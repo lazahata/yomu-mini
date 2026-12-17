@@ -189,8 +189,7 @@ uint16_t addZipImage(ZipArchive& zip, PictureWriter& pics, const ZipArchive::Ent
   }
   const bool jpeg = mag[0] == 0xFF && mag[1] == 0xD8;
   const bool png = mag[0] == 0x89 && mag[1] == 'P' && mag[2] == 'N' && mag[3] == 'G';
-  const bool gif = mag[0] == 'G' && mag[1] == 'I' && mag[2] == 'F';
-  const uint16_t id = jpeg ? pics.addJpeg(hf) : (png || gif ? pics.addPng(hf) : 0);
+  const uint16_t id = jpeg ? pics.addJpeg(hf) : (png ? pics.addPng(hf) : 0);
   if (id == 0) {
     LOG_INF("EPUB", "image skipped %s", ent.name);
   }
@@ -740,6 +739,103 @@ void writeChapterMode(AtomWriter& writer, const WritingMode chapterMode) {
   writer.write(modeAtom);
 }
 
+bool fileTextOutsideTagsIsLong(HalFile& hf) {
+  if (!hf.seekSet(0)) {
+    return false;
+  }
+  uint32_t chars = 0;
+  bool inTag = false;
+  int skip = 0;  // 1 style, 2 script
+  bool capTag = false;
+  char tag[10]{};
+  uint8_t tagN = 0;
+  auto finishTagName = [&]() {
+    if (!capTag) {
+      return;
+    }
+    capTag = false;
+    tag[tagN] = 0;
+    if (skip == 0) {
+      if (strcmp(tag, "style") == 0) {
+        skip = 1;
+      } else if (strcmp(tag, "script") == 0) {
+        skip = 2;
+      }
+    } else if (skip == 1 && strcmp(tag, "/style") == 0) {
+      skip = 0;
+    } else if (skip == 2 && strcmp(tag, "/script") == 0) {
+      skip = 0;
+    }
+  };
+  char buf[512];
+  for (;;) {
+    const int got = hf.read(buf, sizeof(buf));
+    if (got <= 0) {
+      break;
+    }
+    for (int i = 0; i < got; ++i) {
+      const unsigned char c = static_cast<unsigned char>(buf[i]);
+      if (c == '<') {
+        inTag = true;
+        capTag = true;
+        tagN = 0;
+        continue;
+      }
+      if (c == '>') {
+        finishTagName();
+        inTag = false;
+        continue;
+      }
+      if (capTag) {
+        if ((c == '/' && tagN == 0) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+          if (tagN + 1 < sizeof(tag)) {
+            tag[tagN++] = static_cast<char>((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
+          }
+        } else {
+          finishTagName();
+        }
+        continue;
+      }
+      if (inTag || skip != 0 || c == ' ' || c == '\n' || c == '\r' || c == '\t') {
+        continue;
+      }
+      if ((c & 0xC0u) == 0x80u) {
+        continue;
+      }
+      if (++chars >= 2000u) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void appendTocText(char* dst, const size_t cap, bool& pendingSpace, const char* src) {
+  if (!dst || cap == 0 || !src) {
+    return;
+  }
+  size_t len = strlen(dst);
+  for (const char* p = src; *p; ++p) {
+    const char c = *p;
+    if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+      if (len > 0) {
+        pendingSpace = true;
+      }
+      continue;
+    }
+    if (pendingSpace) {
+      if (len + 1 < cap) {
+        dst[len++] = ' ';
+      }
+      pendingSpace = false;
+    }
+    if (len + 1 < cap) {
+      dst[len++] = c;
+    }
+  }
+  dst[len] = 0;
+}
+
 }  // namespace
 
 bool EpubBook::open(const char* epubPath, const char* atomPath, ProgressFn progress, void* progressCtx,
@@ -855,9 +951,13 @@ bool EpubBook::open(const char* epubPath, const char* atomPath, ProgressFn progr
     uint16_t ch;
     uint16_t spine;
   } ctx{&writer, &zip, picsOn ? &pics : nullptr, this, {}, true, 0, 0};
-  // The array stays in BSS. The Xteink reader task stack is 8 KB.
-  static FaceRule faceRules[kMaxFaceRules];
-  memset(faceRules, 0, sizeof faceRules);
+  // Transient allocation (PSRAM on ESP32-S3) keeps 84 KB out of internal DRAM BSS.
+  struct RuleHold {
+    FaceRule* ptr = nullptr;
+    ~RuleHold() { free(ptr); }
+  } faceHold;
+  faceHold.ptr = static_cast<FaceRule*>(calloc(kMaxFaceRules, sizeof(FaceRule)));
+  FaceRule* faceRules = faceHold.ptr;
   uint16_t nFace = 0;
   AtomSink sink{};
   sink.ctx = &ctx;
@@ -918,6 +1018,7 @@ bool EpubBook::open(const char* epubPath, const char* atomPath, ProgressFn progr
     ctx.ch = 0;
     ctx.spine = i;
     sink.forcePlate = items[i].plate != 0;
+    sink.longText = false;
     ctx.chapterDir[0] = 0;
     const bool indexed = items[i].zipIndex != 0xFFFFu && items[i].zipIndex < zip.count();
     const ZipArchive::Entry* ent = indexed ? &zip.at(items[i].zipIndex) : nullptr;
@@ -990,6 +1091,7 @@ bool EpubBook::open(const char* epubPath, const char* atomPath, ProgressFn progr
       }
       sink.rules = faceRules;
       sink.nRules = nFace;
+      sink.longText = fileTextOutsideTagsIsLong(hf);
       hf.seekSet(0);
       items[i].atomOff = writer.position();
       writeChapterMode(writer, chapterMode);
@@ -1064,10 +1166,12 @@ bool EpubBook::open(const char* epubPath, const char* atomPath, ProgressFn progr
           nSpine, htmlOk, nPic, static_cast<unsigned>(atomBytes), inflateMs, saxMs, millis() - t0);
   if (wholeBook && ((htmlOk == 0 && nPic == 0) || (atomBytes < 64 && nPic == 0))) {
     error = "no html";
+    close();
     return false;
   }
   if (!wholeBook && sliceEnd == begin && begin < nSpine) {
     error = "no html";
+    close();
     return false;
   }
   // The caller reloads the font cmap next. The zip table and the spine are
@@ -1442,6 +1546,7 @@ void EpubBook::addToc(const char* title, const char* href, const uint8_t depth) 
 
 bool EpubBook::parseNcx(HtmlSax& sax) {
   char label[80]{};
+  bool pendingSpace = false;
   bool inLabel = false;
   bool takeText = false;
   int pointDepth = 0;
@@ -1452,6 +1557,7 @@ bool EpubBook::parseNcx(HtmlSax& sax) {
           ++pointDepth;
         }
         label[0] = 0;
+        pendingSpace = false;
         inLabel = false;
         takeText = false;
       } else if (strcmp(sax.name, "navlabel") == 0) {
@@ -1476,9 +1582,7 @@ bool EpubBook::parseNcx(HtmlSax& sax) {
         takeText = false;
       }
     } else if (sax.kind == HtmlSax::Kind::Text && takeText && sax.text[0]) {
-      if (label[0] == 0) {
-        snprintf(label, sizeof(label), "%s", sax.text);
-      }
+      appendTocText(label, sizeof(label), pendingSpace, sax.text);
     }
   }
   return nToc > 0;
@@ -1487,6 +1591,8 @@ bool EpubBook::parseNcx(HtmlSax& sax) {
 bool EpubBook::parseNavDoc(HtmlSax& sax) {
   bool inToc = false;
   char pendingHref[96]{};
+  char label[80]{};
+  bool pendingSpace = false;
   bool takeLink = false;
   int listDepth = 0;
   while (sax.next()) {
@@ -1502,6 +1608,8 @@ bool EpubBook::parseNavDoc(HtmlSax& sax) {
         }
       } else if (inToc && strcmp(sax.name, "a") == 0) {
         pendingHref[0] = 0;
+        label[0] = 0;
+        pendingSpace = false;
         sax.attr("href", pendingHref, sizeof(pendingHref));
         takeLink = pendingHref[0] != 0;
       }
@@ -1514,15 +1622,22 @@ bool EpubBook::parseNavDoc(HtmlSax& sax) {
       if (strcmp(sax.name, "nav") == 0) {
         inToc = false;
         listDepth = 0;
-      } else if (strcmp(sax.name, "a") == 0) {
         takeLink = false;
         pendingHref[0] = 0;
+        label[0] = 0;
+        pendingSpace = false;
+      } else if (strcmp(sax.name, "a") == 0) {
+        if (takeLink && pendingHref[0]) {
+          const uint8_t depth = listDepth > 0 ? static_cast<uint8_t>(listDepth - 1) : 0;
+          addToc(label, pendingHref, depth);
+        }
+        takeLink = false;
+        pendingHref[0] = 0;
+        label[0] = 0;
+        pendingSpace = false;
       }
     } else if (sax.kind == HtmlSax::Kind::Text && takeLink && sax.text[0] && pendingHref[0]) {
-      const uint8_t depth = listDepth > 0 ? static_cast<uint8_t>(listDepth - 1) : 0;
-      addToc(sax.text, pendingHref, depth);
-      takeLink = false;
-      pendingHref[0] = 0;
+      appendTocText(label, sizeof(label), pendingSpace, sax.text);
     }
   }
   return nToc > 0;

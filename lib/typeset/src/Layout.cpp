@@ -1,6 +1,5 @@
 #include "Layout.h"
 
-#include "FaceCss.h"
 #include "Kinsoku.h"
 
 #include <algorithm>
@@ -47,7 +46,8 @@ void PageLayouter::begin(const LayoutOptions& options) {
   takenId = 0;
   deferredId = 0;
   columnClosed = false;
-  if (!recomputeGrid()) {
+  gridValid = recomputeGrid();
+  if (!gridValid) {
     return;
   }
   resetCursor();
@@ -124,15 +124,19 @@ int16_t PageLayouter::bracketGap(const uint32_t cp, const int16_t em) const {
   return kinsokuBracketPairGap(prev.cp, cp, basis);
 }
 
-void PageLayouter::resetCursor() {
+void PageLayouter::resetCursor(const bool keepIndent) {
   columnClosed = false;
   lastBox = 0;
   if (opt.mode == WritingMode::VerticalRl) {
-    indent = colTop;
+    if (!keepIndent || indent < colTop || indent > colBottom - opt.em) {
+      indent = colTop;
+    }
     colX = firstColX;
     y = indent;
   } else {
-    indent = hanmenLeft;
+    if (!keepIndent || indent < hanmenLeft || indent > lineRight - opt.em) {
+      indent = hanmenLeft;
+    }
     lineY = firstLineY;
     x = indent;
   }
@@ -157,7 +161,7 @@ void PageLayouter::newPage() {
   }
   currentCount = 0;
   firstOnCurrent = 0;
-  resetCursor();
+  resetCursor(true);
   pageReady = true;
 }
 
@@ -448,7 +452,7 @@ void PageLayouter::placeChar(const uint32_t cp, const uint32_t* ruby, const uint
       columnClosed = true;
       return;
     }
-    if (static_cast<int>(y) + h > colBottom) {
+    if (static_cast<int>(y) + h > colBottom && y > indent) {
       const bool startKinsoku = !kinsokuCanStartColumn(cp);
       const bool endKinsoku = currentCount > 0 && !kinsokuCanEndColumn(current[currentCount - 1].cp);
       const uint16_t tail = stickyTail(true);
@@ -458,7 +462,7 @@ void PageLayouter::placeChar(const uint32_t cp, const uint32_t* ruby, const uint
         newColumn();
       }
     }
-    if (static_cast<int>(y) + h > colBottom) {
+    if (static_cast<int>(y) + h > colBottom && y > indent) {
       newColumn();
     }
     int16_t gap = tcy ? static_cast<int16_t>(0) : bracketGap(cp, F);
@@ -494,7 +498,7 @@ void PageLayouter::placeChar(const uint32_t cp, const uint32_t* ruby, const uint
     columnClosed = true;
     return;
   }
-  if (static_cast<int>(x) + h > lineRight) {
+  if (static_cast<int>(x) + h > lineRight && x > indent) {
     const bool startKinsoku = !kinsokuCanStartColumn(cp);
     const bool endKinsoku = currentCount > 0 && !kinsokuCanEndColumn(current[currentCount - 1].cp);
     const uint16_t tail = stickyTail(false);
@@ -504,7 +508,7 @@ void PageLayouter::placeChar(const uint32_t cp, const uint32_t* ruby, const uint
       newLine();
     }
   }
-  if (static_cast<int>(x) + h > lineRight) {
+  if (static_cast<int>(x) + h > lineRight && x > indent) {
     newLine();
   }
   int16_t gap = tcy ? static_cast<int16_t>(0) : bracketGap(cp, F);
@@ -653,6 +657,9 @@ bool PageLayouter::feed(const Atom& atom, const uint32_t atomPos) {
   feedPos = atomPos;
   takenId = 0;
   deferredId = 0;
+  if (!gridValid && atom.kind != AtomKind::Mode) {
+    return false;
+  }
   switch (atom.kind) {
     case AtomKind::Picture: {
       const uint16_t id = static_cast<uint16_t>(atom.cp > 0xFFFFu ? 0xFFFFu : atom.cp);
@@ -695,12 +702,13 @@ bool PageLayouter::feed(const Atom& atom, const uint32_t atomPos) {
       break;
     case AtomKind::Mode: {
       const WritingMode next = atom.cp == 1 ? WritingMode::HorizontalTb : WritingMode::VerticalRl;
-      if (next != opt.mode) {
+      if (next != opt.mode || !gridValid) {
         if (currentCount > 0) {
           newPage();
         }
         opt.mode = next;
-        if (recomputeGrid()) {
+        gridValid = recomputeGrid();
+        if (gridValid) {
           resetCursor();
         }
       }
@@ -710,8 +718,9 @@ bool PageLayouter::feed(const Atom& atom, const uint32_t atomPos) {
       const int extra =
           static_cast<int>(opt.em) * (static_cast<int>(atom.gapBefore) + static_cast<int>(atom.gapAfter)) / 100;
       if (opt.mode == WritingMode::VerticalRl) {
-        const int16_t next = std::min(static_cast<int16_t>(colTop + atom.startEm * opt.em),
-                                      static_cast<int16_t>(colBottom - opt.em));
+        const int32_t raw = static_cast<int32_t>(colTop) + static_cast<int32_t>(atom.startEm) * static_cast<int32_t>(opt.em);
+        const int32_t lim = static_cast<int32_t>(colBottom) - static_cast<int32_t>(opt.em);
+        const int16_t next = static_cast<int16_t>(raw < lim ? raw : lim);
         if (y > indent) {
           indent = next;
           newColumn(extra);
@@ -726,8 +735,9 @@ bool PageLayouter::feed(const Atom& atom, const uint32_t atomPos) {
           }
         }
       } else {
-        const int16_t next = std::min(static_cast<int16_t>(hanmenLeft + atom.startEm * opt.em),
-                                      static_cast<int16_t>(lineRight - opt.em));
+        const int32_t raw = static_cast<int32_t>(hanmenLeft) + static_cast<int32_t>(atom.startEm) * static_cast<int32_t>(opt.em);
+        const int32_t lim = static_cast<int32_t>(lineRight) - static_cast<int32_t>(opt.em);
+        const int16_t next = static_cast<int16_t>(raw < lim ? raw : lim);
         if (x > indent) {
           indent = next;
           newLine(extra);

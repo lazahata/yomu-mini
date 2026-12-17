@@ -19,6 +19,8 @@ constexpr uint32_t kMaxText = 80u * 1024u * 1024u;
 constexpr uint32_t kMaxPart = 4u * 1024u * 1024u;
 constexpr uint32_t kMaxRec = 8u * 1024u * 1024u;
 constexpr uint32_t kMaxCssFlow = 2u * 1024u * 1024u;
+constexpr uint32_t kMaxHuffArena = 2u * 1024u * 1024u;
+constexpr uint32_t kMaxHuffPhrases = 65536u;
 constexpr uint16_t kMaxParts = MobiBook::kMaxSpine;
 constexpr int kMaxHuffDepth = 12;
 
@@ -211,24 +213,24 @@ bool exthText(const uint8_t* data, uint32_t n, char* dst, size_t cap) {
 }
 
 void parseExth(const uint8_t* rec, uint32_t recN, uint32_t exthAt, Head& h) {
-  if (exthAt + 12 > recN || memcmp(rec + exthAt, "EXTH", 4) != 0) {
+  if (exthAt > recN || recN - exthAt < 12u || memcmp(rec + exthAt, "EXTH", 4) != 0) {
     return;
   }
   const uint32_t len = ru32(rec + exthAt + 4);
   const uint32_t count = ru32(rec + exthAt + 8);
-  if (len < 12 || exthAt + len > recN || count > 512) {
+  if (len < 12u || len > recN - exthAt || count > 256u) {
     return;
   }
-  uint32_t p = exthAt + 12;
+  uint32_t p = exthAt + 12u;
   const uint32_t end = exthAt + len;
-  for (uint32_t i = 0; i < count && p + 8 <= end; ++i) {
+  for (uint32_t i = 0; i < count && end - p >= 8u; ++i) {
     const uint32_t tag = ru32(rec + p);
     const uint32_t recLen = ru32(rec + p + 4);
-    if (recLen < 8 || p + recLen > end) {
+    if (recLen < 8u || recLen > end - p) {
       break;
     }
     const uint8_t* data = rec + p + 8;
-    const uint32_t dn = recLen - 8;
+    const uint32_t dn = recLen - 8u;
     if (tag == 99 && h.title[0] == 0) {
       exthText(data, dn, h.title, sizeof h.title);
     } else if (tag == 121 && dn >= 4) {
@@ -251,23 +253,23 @@ void parseExth(const uint8_t* rec, uint32_t recN, uint32_t exthAt, Head& h) {
 // EXTH 121 is the KF8 boundary record. Parsed apart from the text fields so a
 // hybrid file can switch headers before the rest of the fields are trusted.
 uint32_t exthBoundary(const uint8_t* rec, uint32_t recN, uint32_t exthAt) {
-  if (exthAt + 12 > recN || memcmp(rec + exthAt, "EXTH", 4) != 0) {
+  if (exthAt > recN || recN - exthAt < 12u || memcmp(rec + exthAt, "EXTH", 4) != 0) {
     return kNotSet;
   }
   const uint32_t len = ru32(rec + exthAt + 4);
   const uint32_t count = ru32(rec + exthAt + 8);
-  if (len < 12 || exthAt + len > recN) {
+  if (len < 12u || len > recN - exthAt || count > 256u) {
     return kNotSet;
   }
-  uint32_t p = exthAt + 12;
+  uint32_t p = exthAt + 12u;
   const uint32_t end = exthAt + len;
-  for (uint32_t i = 0; i < count && p + 8 <= end; ++i) {
+  for (uint32_t i = 0; i < count && end - p >= 8u; ++i) {
     const uint32_t tag = ru32(rec + p);
     const uint32_t recLen = ru32(rec + p + 4);
-    if (recLen < 8 || p + recLen > end) {
+    if (recLen < 8u || recLen > end - p) {
       break;
     }
-    if (tag == 121 && recLen >= 12) {
+    if (tag == 121 && recLen >= 12u) {
       return ru32(rec + p + 8);
     }
     p += recLen;
@@ -288,12 +290,12 @@ bool parseHead(const uint8_t* rec, uint32_t recN, Head& h, bool asKf8) {
   h.mobiType = ru32(rec + 24);
   h.encoding = ru32(rec + 28);
   h.version = ru32(rec + 36);
-  if (h.headerLen < 20 || 16u + h.headerLen > recN) {
+  if (h.headerLen < 20u || h.headerLen > recN || recN - h.headerLen < 16u) {
     return false;
   }
   const uint32_t end = 16u + h.headerLen;
   auto field = [&](uint32_t at) -> uint32_t {
-    if (at + 4 > end) {
+    if (at > end || end - at < 4u) {
       return kNotSet;
     }
     return ru32(rec + at);
@@ -324,7 +326,8 @@ bool parseHead(const uint8_t* rec, uint32_t recN, Head& h, bool asKf8) {
   if (h.title[0] == 0) {
     const uint32_t nameAt = field(0x54);
     const uint32_t nameN = field(0x58);
-    if (nameAt != kNotSet && nameN != kNotSet && nameN > 0 && nameAt + nameN <= recN && nameN < sizeof h.title) {
+    if (nameAt != kNotSet && nameN != kNotSet && nameN > 0 && nameAt <= recN && nameN <= recN - nameAt &&
+        nameN < sizeof h.title) {
       memcpy(h.title, rec + nameAt, nameN);
       h.title[nameN] = 0;
     }
@@ -408,9 +411,17 @@ struct Huff {
     if (n == 0) {
       return true;
     }
-    if (arenaN + n > arenaCap) {
-      uint32_t cap = arenaCap == 0 ? 65536u : arenaCap * 2u;
-      while (cap < arenaN + n) {
+    if (n > kMaxHuffArena || arenaN > kMaxHuffArena - n) {
+      return false;
+    }
+    const uint32_t need = arenaN + n;
+    if (need > arenaCap) {
+      uint32_t cap = arenaCap == 0 ? 65536u : arenaCap;
+      while (cap < need) {
+        if (cap > kMaxHuffArena / 2u) {
+          cap = kMaxHuffArena;
+          break;
+        }
         cap *= 2u;
       }
       uint8_t* grown = static_cast<uint8_t*>(realloc(arena, cap));
@@ -431,7 +442,7 @@ struct Huff {
     }
     const uint32_t off1 = ru32(h + 8);
     const uint32_t off2 = ru32(h + 12);
-    if (off1 + 256u * 4u > n || off2 + 64u * 4u > n) {
+    if (off1 > n || n - off1 < 256u * 4u || off2 > n || n - off2 < 64u * 4u) {
       return false;
     }
     for (int i = 0; i < 256; ++i) {
@@ -470,7 +481,7 @@ struct Huff {
     }
     const uint32_t phrases = ru32(c + 8);
     const uint32_t bits = ru32(c + 12);
-    if (bits > 16 || phrases < nphrase) {
+    if (bits > 16 || phrases < nphrase || phrases > kMaxHuffPhrases) {
       return false;
     }
     uint32_t take = 1u << bits;
@@ -478,22 +489,29 @@ struct Huff {
     if (take > room) {
       take = room;
     }
-    if (16u + take * 2u > n) {
+    if (take == 0) {
+      return true;
+    }
+    if (take > kMaxHuffPhrases - nphrase || take > (n - 16u) / 2u) {
       return false;
     }
-    Phrase* grown = static_cast<Phrase*>(realloc(phrase, sizeof(Phrase) * (nphrase + take)));
+    const uint32_t newCount = nphrase + take;
+    if (static_cast<size_t>(newCount) > SIZE_MAX / sizeof(Phrase)) {
+      return false;
+    }
+    Phrase* grown = static_cast<Phrase*>(realloc(phrase, static_cast<size_t>(newCount) * sizeof(Phrase)));
     if (!grown) {
       return false;
     }
     phrase = grown;
     for (uint32_t i = 0; i < take; ++i) {
       const uint32_t off = ru16(c + 16 + i * 2);
-      if (16u + off + 2u > n) {
+      if (off > n - 16u || n - 16u - off < 2u) {
         return false;
       }
       const uint16_t blen = ru16(c + 16 + off);
       const uint32_t slen = blen & 0x7fffu;
-      if (18u + off + slen > n) {
+      if (slen > n - 18u - off) {
         return false;
       }
       uint32_t src = 0;
@@ -667,7 +685,7 @@ bool loadIndex(HalFile& src, const RecTable& recs, uint32_t idx, IdxEnt* ents, u
   const uint32_t mainN = recs.len[idx];
   const uint32_t headerLen = ru32(main + 4);
   const uint32_t indexCount = ru32(main + 0x18);
-  if (headerLen < 56 || headerLen + 12 > mainN || indexCount == 0 || indexCount > 64) {
+  if (headerLen < 56u || headerLen > mainN || mainN - headerLen < 12u || indexCount == 0 || indexCount > 64u) {
     free(main);
     return false;
   }
@@ -677,7 +695,7 @@ bool loadIndex(HalFile& src, const RecTable& recs, uint32_t idx, IdxEnt* ents, u
   }
   const uint32_t tagLen = ru32(main + headerLen + 4);
   const uint32_t nctl = ru32(main + headerLen + 8);
-  if (tagLen < 12 || headerLen + tagLen > mainN || nctl == 0 || nctl > 4) {
+  if (tagLen < 12u || tagLen > mainN - headerLen || nctl == 0 || nctl > 4u) {
     free(main);
     return false;
   }
@@ -709,21 +727,28 @@ bool loadIndex(HalFile& src, const RecTable& recs, uint32_t idx, IdxEnt* ents, u
     const uint32_t dn = recs.len[ri];
     const uint32_t idxt = ru32(data + 0x14);
     const uint32_t count = ru32(data + 0x18);
-    if (idxt + 4 > dn || count > 4096) {
+    if (idxt > dn || dn - idxt < 4u || count > 4096u) {
       free(data);
       continue;
     }
+    const uint32_t tableAvail = dn - idxt - 4u;
     for (uint32_t e = 0; e < count && nent < cap; ++e) {
-      if (idxt + 4 + (e + 1) * 2 > dn) {
+      if ((e + 1u) * 2u > tableAvail) {
         break;
       }
-      const uint32_t start = ru16(data + idxt + 4 + e * 2);
-      const uint32_t stop = e + 1 < count ? ru16(data + idxt + 4 + (e + 1) * 2) : idxt;
-      if (start >= dn || stop > dn || stop < start + 1) {
+      const uint32_t start = ru16(data + idxt + 4u + e * 2u);
+      uint32_t stop = idxt;
+      if (e + 1u < count) {
+        if ((e + 2u) * 2u > tableAvail) {
+          break;
+        }
+        stop = ru16(data + idxt + 4u + (e + 1u) * 2u);
+      }
+      if (start >= dn || stop > dn || stop <= start) {
         continue;
       }
       const uint32_t textN = data[start];
-      if (start + 1 + textN + nctl > stop) {
+      if (1u + textN + nctl > stop - start) {
         continue;
       }
       IdxEnt ent{};
@@ -781,7 +806,7 @@ bool loadIndex(HalFile& src, const RecTable& recs, uint32_t idx, IdxEnt* ents, u
             }
           }
         } else {
-          const uint32_t limit = dataAt + nbytes;
+          const uint32_t limit = nbytes > stop - dataAt ? stop : dataAt + nbytes;
           while (dataAt < limit && dataAt < stop && got < 8) {
             vals[got++] = forwardVwi(data, stop, dataAt);
           }
@@ -923,6 +948,7 @@ bool cssSheet(const char* sheet, const uint32_t n) {
 
 int base32(const char* s) {
   int v = 0;
+  bool any = false;
   if (!s || !s[0]) {
     return -1;
   }
@@ -938,7 +964,25 @@ int base32(const char* s) {
     } else {
       break;
     }
+    any = true;
+    if (v > (0x7FFFFF - d) / 32) {
+      return -1;
+    }
     v = v * 32 + d;
+  }
+  return any ? v : -1;
+}
+
+int parsePosInt(const char* s) {
+  if (!s || s[0] < '0' || s[0] > '9') {
+    return -1;
+  }
+  int v = 0;
+  for (const char* p = s; *p >= '0' && *p <= '9'; ++p) {
+    if (v > 100000) {
+      return -1;
+    }
+    v = v * 10 + (*p - '0');
   }
   return v;
 }
@@ -1040,7 +1084,7 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
   const uint32_t exthAt = 16u + head.headerLen;
   const uint32_t boundary = (head.headerLen >= 20) ? exthBoundary(rec0, recs.len[0], exthAt) : kNotSet;
   uint16_t headerRec = 0;
-  if (boundary != kNotSet && boundary + 1 < recs.n) {
+  if (boundary != kNotSet && boundary < recs.n && recs.n - boundary > 1u) {
     uint8_t* mark = recs.read(src, static_cast<uint16_t>(boundary));
     const bool isBoundary = mark && recs.len[boundary] >= 8 && memcmp(mark, "BOUNDARY", 8) == 0;
     free(mark);
@@ -1126,7 +1170,7 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
         return false;
       }
       free(hr);
-      for (uint32_t i = 1; i < head.huffCount && head.huffRec + i < recs.n; ++i) {
+      for (uint32_t i = 1; i < head.huffCount && i < recs.n - head.huffRec; ++i) {
         uint8_t* cd = recs.read(src, static_cast<uint16_t>(head.huffRec + i));
         if (!cd || recs.len[head.huffRec + i] < 4 || memcmp(cd, "CDIC", 4) != 0) {
           free(cd);
@@ -1153,6 +1197,8 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
     constexpr uint32_t cap = 65536;
     uint8_t* block = static_cast<uint8_t*>(malloc(cap));
     if (!block) {
+      raw.close();
+      Storage.remove(rawPath);
       error = "mobi";
       return false;
     }
@@ -1247,6 +1293,7 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
       free(ents);
       free(parts);
       free(frags);
+      Storage.remove(rawPath);
       error = "mobi";
       return false;
     }
@@ -1265,18 +1312,24 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
         if (!ents[s].has6) {
           continue;
         }
+        const uint16_t want = ents[s].has1 ? static_cast<uint16_t>(ents[s].t1) : 0;
+        if (ents[s].t6a >= written - flow0) {
+          fragI = static_cast<uint16_t>(fragI + want < nf ? fragI + want : nf);
+          continue;
+        }
         Part& part = parts[npart];
         part.skelOff = flow0 + ents[s].t6a;
         part.skelLen = ents[s].t6b;
         part.frag0 = nfrag;
-        const uint16_t want = ents[s].has1 ? static_cast<uint16_t>(ents[s].t1) : 0;
+        part.nfrag = 0;
         for (uint16_t k = 0; k < want && fragI < nf && nfrag < fragCap; ++k, ++fragI) {
           Frag& fr = frags[nfrag++];
-          fr.insert = flow0 + static_cast<uint32_t>(strtoul(fents[fragI].label, nullptr, 10));
+          const unsigned long insOff = strtoul(fents[fragI].label, nullptr, 10);
+          fr.insert = insOff > written - flow0 ? written : flow0 + static_cast<uint32_t>(insOff);
           fr.len = fents[fragI].has6 ? fents[fragI].t6b : 0;
           ++part.nfrag;
         }
-        if (part.skelOff < written && part.skelLen > 0 && part.skelOff + part.skelLen <= written + 8) {
+        if (part.skelOff < written && part.skelLen > 0 && part.skelLen <= written + 8u - part.skelOff) {
           ++npart;
         } else {
           nfrag = part.frag0;
@@ -1343,14 +1396,17 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
     HalFile rawIn;
     Storage.openFileForRead("MOBI", rawPath, rawIn);
     for (uint16_t i = 0; i < npart; ++i) {
-      const uint32_t totalFr = [&]() {
-        uint32_t t = parts[i].skelLen;
-        for (uint16_t k = 0; k < parts[i].nfrag; ++k) {
-          t += frags[parts[i].frag0 + k].len;
+      uint32_t totalFr = parts[i].skelLen;
+      bool partTooBig = totalFr > kMaxPart;
+      for (uint16_t k = 0; !partTooBig && k < parts[i].nfrag; ++k) {
+        const uint32_t flen = frags[parts[i].frag0 + k].len;
+        if (flen > kMaxPart - totalFr) {
+          partTooBig = true;
+        } else {
+          totalFr += flen;
         }
-        return t;
-      }();
-      if (!rawIn || totalFr == 0 || totalFr > kMaxPart) {
+      }
+      if (!rawIn || partTooBig || totalFr == 0) {
         continue;
       }
       uint8_t* buf = static_cast<uint8_t*>(malloc(totalFr + 1));
@@ -1400,6 +1456,7 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
       free(parts);
       free(frags);
       free(cssRules);
+      Storage.remove(rawPath);
       error = "mobi";
       return false;
     }
@@ -1522,6 +1579,8 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
           error = "mobi";
           return false;
         }
+        rule.tag[sizeof(rule.tag) - 1] = 0;
+        rule.cls[sizeof(rule.cls) - 1] = 0;
         rule.weight = tail[0];
         rule.pct = tail[1];
         rule.root = tail[2];
@@ -1617,6 +1676,7 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
   const bool writerOk = appendAtoms ? writer.openAppend(atomPath, atomKeep) : writer.open(atomPath);
   if (!writerOk) {
     error = "atom file";
+    close();
     return false;
   }
   PictureWriter pics;
@@ -1632,16 +1692,10 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
     bool ok;
   } ctx{&writer, picsOn ? &pics : nullptr, &src, &recs, plan.image, true};
 
-  static FaceRule faceRules[kMaxFaceRules];
-  uint16_t nFace = 0;
-  if (plan.rules && plan.nRules > 0) {
-    nFace = plan.nRules > kMaxFaceRules ? kMaxFaceRules : plan.nRules;
-    memcpy(faceRules, plan.rules, static_cast<size_t>(nFace) * sizeof(FaceRule));
-  }
   AtomSink sink{};
   sink.ctx = &ctx;
-  sink.rules = faceRules;
-  sink.nRules = nFace;
+  sink.rules = plan.rules;
+  sink.nRules = plan.nRules;
   sink.emit = [](void* c, const Atom& a, uint32_t) -> bool {
     auto* x = static_cast<Ctx*>(c);
     if (!x->w->write(a)) {
@@ -1657,20 +1711,17 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
     }
     int index = -1;
     if (strncmp(srcName, "mobi:", 5) == 0) {
-      index = atoi(srcName + 5);
+      index = parsePosInt(srcName + 5);
     } else {
       const char* emb = strstr(srcName, "kindle:embed:");
       if (emb) {
         index = base32(emb + 13);
       }
     }
-    if (index < 1) {
+    if (x->image >= x->recs->n || index < 1 || static_cast<uint32_t>(index - 1) >= x->recs->n - x->image) {
       return 0;
     }
     const uint32_t ri = x->image + static_cast<uint32_t>(index - 1);
-    if (ri >= x->recs->n) {
-      return 0;
-    }
     uint8_t* img = x->recs->read(*x->book, static_cast<uint16_t>(ri));
     if (!img || x->recs->len[ri] < 8) {
       free(img);
@@ -1694,12 +1745,11 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
       return 0;
     }
     const bool jpeg = mag[0] == 0xFF && mag[1] == 0xD8;
-    const bool png = mag[0] == 0x89 && mag[1] == 'P';
-    const bool gif = mag[0] == 'G' && mag[1] == 'I';
+    const bool png = mag[0] == 0x89 && mag[1] == 'P' && mag[2] == 'N' && mag[3] == 'G';
     if (jpeg) {
       return x->pics->addJpeg(rf);
     }
-    if (png || gif) {
+    if (png) {
       return x->pics->addPng(rf);
     }
     return 0;
@@ -1709,6 +1759,8 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
   if (!Storage.openFileForRead("MOBI", rawPath, raw)) {
     error = "mobi";
     writer.close();
+    pics.end();
+    close();
     return false;
   }
   const uint16_t begin = spineBegin > nSpine ? nSpine : spineBegin;
@@ -1717,6 +1769,7 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
                            : static_cast<uint16_t>(begin + maxSpines);
   sliceEnd = begin;
   uint16_t htmlOk = 0;
+  const char* partErr = nullptr;
   for (uint16_t i = begin; i < end; ++i) {
     if (!writer.ok() || !ctx.ok) {
       break;
@@ -1724,16 +1777,23 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
     report(i, nSpine);
     const Part& part = plan.parts[i];
     uint32_t total = part.skelLen;
-    for (uint16_t k = 0; k < part.nfrag; ++k) {
-      total += plan.frags[part.frag0 + k].len;
+    bool partTooBig = total > kMaxPart;
+    for (uint16_t k = 0; !partTooBig && k < part.nfrag; ++k) {
+      const uint32_t flen = plan.frags[part.frag0 + k].len;
+      if (flen > kMaxPart - total) {
+        partTooBig = true;
+      } else {
+        total += flen;
+      }
     }
-    if (total == 0 || total > kMaxPart) {
+    if (partTooBig || total == 0) {
       sliceEnd = static_cast<uint16_t>(i + 1);
       continue;
     }
     uint8_t* buf = static_cast<uint8_t*>(malloc(total));
     if (!buf) {
-      error = "mobi";
+      partErr = "mobi";
+      ctx.ok = false;
       break;
     }
     uint32_t cur = 0;
@@ -1771,20 +1831,23 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
     HalFile xhtml;
     if (!Storage.openFileForWrite("MOBI", "/.yomu/work.xhtml", xhtml)) {
       free(buf);
-      error = "mobi";
+      partErr = "mobi";
+      ctx.ok = false;
       break;
     }
     if (xhtml.write(buf, cur) != cur) {
       free(buf);
       xhtml.close();
-      error = "disk full";
+      partErr = "disk full";
+      ctx.ok = false;
       break;
     }
     xhtml.close();
     free(buf);
     HalFile hf;
     if (!Storage.openFileForRead("MOBI", "/.yomu/work.xhtml", hf)) {
-      error = "mobi";
+      partErr = "mobi";
+      ctx.ok = false;
       break;
     }
     const uint32_t at = writer.position();
@@ -1817,8 +1880,9 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
     yield();
   }
   if (!writer.ok() || !ctx.ok) {
-    error = writer.diskFull() ? "disk full" : "atom write";
+    error = partErr ? partErr : (writer.diskFull() ? "disk full" : "atom write");
     writer.close();
+    pics.end();
     if (appendAtoms && atomKeep >= 4) {
       HalFile torn = Storage.open(atomPath, O_RDWR);
       if (torn) {
@@ -1827,6 +1891,7 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
     } else if (atomPath[0]) {
       Storage.remove(atomPath);
     }
+    close();
     return false;
   }
   report(sliceEnd, nSpine);
@@ -1835,6 +1900,7 @@ bool MobiBook::open(const char* path, const char* atomPath, ProgressFn progress,
   const bool whole = spineBegin == 0 && maxSpines == 0xFFFF && !appendAtoms;
   if ((whole && htmlOk == 0) || (!whole && sliceEnd == begin && begin < nSpine)) {
     error = "no html";
+    close();
     return false;
   }
   error = "";

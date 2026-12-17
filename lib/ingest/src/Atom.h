@@ -65,6 +65,10 @@ constexpr uint8_t kBorderRight = 2;
 constexpr uint8_t kBorderBottom = 4;
 constexpr uint8_t kBorderLeft = 8;
 
+// Atom::family values. 0 inherits the body face.
+constexpr uint8_t kFaceSerif = 1;
+constexpr uint8_t kFaceSans = 2;
+
 enum class WritingMode : uint8_t { VerticalRl, HorizontalTb };
 
 }  // namespace ts

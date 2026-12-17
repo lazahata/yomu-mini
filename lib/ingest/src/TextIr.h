@@ -15,18 +15,19 @@ class Utf8AtomReader {
   void bind(HalFile* file);
   void seek(uint32_t byteOffset);
   uint32_t position() const { return pos; }
-  bool atEnd() const { return eof && pendingN == 0 && queueCount == 0 && tailN == 0; }
+  bool atEnd() const { return eof && unreadByte < 0 && pendingN == 0 && queueCount == 0 && tailN == 0; }
 
   // Fills `out` and records the starting byte offset of that atom in `atomPos`.
   bool next(Atom& out, uint32_t& atomPos);
 
  private:
-  static constexpr uint8_t kQueueCap = 32;
+  static constexpr uint8_t kQueueCap = 64;
   static constexpr uint8_t kTailCap = 8;
 
   HalFile* file = nullptr;
   uint32_t pos = 0;
   bool eof = false;
+  int unreadByte = -1;
   uint32_t pendingCp[4]{};
   uint32_t pendingAt[4]{};
   uint8_t pendingN = 0;
@@ -55,6 +56,7 @@ class Utf8AtomReader {
   uint32_t sideAt = 0;
 
   void resetParse();
+  bool readByte(uint8_t& b);
   bool readCp(uint32_t& cp, uint32_t& at);
   void unread(uint32_t cp, uint32_t at);
   bool popQueue(Atom& out, uint32_t& atomPos);

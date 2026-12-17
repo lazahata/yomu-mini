@@ -26,7 +26,8 @@ static bool faceKey(const char* s, const size_t n, const size_t i, const char* k
   }
   if (i > 0) {
     const unsigned char prev = static_cast<unsigned char>(s[i - 1]);
-    if ((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_') {
+    if ((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' ||
+        prev == '-') {
       return false;
     }
   }
@@ -102,7 +103,9 @@ static bool parseWeight(const char* s, const size_t n, uint8_t& weight) {
   }
   int v = 0;
   for (size_t k = 0; k < left && p[k] >= '0' && p[k] <= '9'; ++k) {
-    v = v * 10 + (p[k] - '0');
+    if (v < 1000000) {
+      v = v * 10 + (p[k] - '0');
+    }
   }
   weight = v >= 600 ? 2 : 1;
   return true;
@@ -407,7 +410,8 @@ static bool hasFaceKey(const char* css, const size_t n, const size_t i, const ch
   }
   if (i > 0) {
     const unsigned char prev = static_cast<unsigned char>(css[i - 1]);
-    if ((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_') {
+    if ((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' ||
+        prev == '-') {
       return false;
     }
   }
@@ -477,9 +481,7 @@ void scanFaceCss(char* css, const size_t n, FaceRule* rules, uint16_t& count) {
     FacePaint paint{};
     readFaceDecls(css + brace + 1, end > brace ? end - (brace + 1) : 0, paint);
     addFaceSelectors(css + selBeg, brace - selBeg, paint, rules, count);
-    if (end < n) {
-      i = end;
-    }
+    i = end;
   }
 }
 

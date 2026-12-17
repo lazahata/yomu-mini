@@ -64,11 +64,21 @@ bool readCentral(HalFile& file, CentralRec& rec, char* name, const uint16_t name
   if (nameCap > 0) {
     name[nameGot] = 0;
   }
-  const uint32_t skip = static_cast<uint32_t>(nameLen > nameGot ? nameLen - nameGot : 0) + extraLen + commentLen;
+  char lastChar = nameGot > 0 ? name[nameGot - 1] : '\0';
+  const uint32_t nameRemain = nameLen > nameGot ? static_cast<uint32_t>(nameLen - nameGot) : 0;
+  if (nameRemain > 0) {
+    if (nameRemain > 1 && !file.seekCur(static_cast<int64_t>(nameRemain - 1))) {
+      return false;
+    }
+    if (file.read(&lastChar, 1) != 1) {
+      return false;
+    }
+  }
+  const uint32_t skip = static_cast<uint32_t>(extraLen) + commentLen;
   if (skip > 0 && !file.seekCur(static_cast<int64_t>(skip))) {
     return false;
   }
-  rec.dir = nameGot == 0 || name[nameGot - 1] == '/';
+  rec.dir = nameLen == 0 || lastChar == '/';
   return true;
 }
 
@@ -91,6 +101,7 @@ bool ZipArchive::open(const char* path) {
   }
   fileSize = static_cast<uint32_t>(file.fileSize());
   if (fileSize < 22) {
+    close();
     error = "zip tiny";
     return false;
   }
@@ -310,7 +321,11 @@ bool ZipArchive::dataStart(const Entry& e, uint32_t& off) {
   }
   const uint16_t nameLen = u16(loc + 26);
   const uint16_t extraLen = u16(loc + 28);
-  off = e.localOff + 30 + nameLen + extraLen;
+  const uint32_t hdrLen = 30u + static_cast<uint32_t>(nameLen) + static_cast<uint32_t>(extraLen);
+  if (e.localOff > fileSize || hdrLen > fileSize - e.localOff) {
+    return false;
+  }
+  off = e.localOff + hdrLen;
   return true;
 }
 
@@ -318,12 +333,23 @@ uint8_t* ZipArchive::extract(const Entry& e, size_t* outLen) {
   if (outLen) {
     *outLen = 0;
   }
+  constexpr uint32_t kMaxExtractBytes = 4u * 1024u * 1024u;
   uint32_t need = e.uncompSize;
   if (need == 0 && e.method == 8 && e.compSize > 0) {
-    need = e.compSize * 8;
-    if (need < 4096) {
-      need = 4096;
+    if (e.compSize > kMaxExtractBytes / 8u) {
+      need = kMaxExtractBytes;
+    } else {
+      need = e.compSize * 8u;
     }
+    if (need < 4096u) {
+      need = 4096u;
+    }
+  }
+  if (need > kMaxExtractBytes) {
+    LOG_ERR("ZIP", "member too big %s uncomp=%lu comp=%lu", e.name ? e.name : "?",
+            static_cast<unsigned long>(e.uncompSize), static_cast<unsigned long>(e.compSize));
+    error = "member too big";
+    return nullptr;
   }
   if (need == 0) {
     auto* z = static_cast<uint8_t*>(malloc(1));

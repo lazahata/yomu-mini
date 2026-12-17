@@ -199,6 +199,7 @@ void Utf8AtomReader::seek(const uint32_t byteOffset) {
 
 void Utf8AtomReader::resetParse() {
   eof = false;
+  unreadByte = -1;
   pendingN = 0;
   queueCount = 0;
   queueHead = 0;
@@ -651,12 +652,12 @@ bool Utf8AtomReader::readExplicit(const uint32_t barAt, const uint32_t barCp) {
   uint32_t look = 0;
   uint32_t lookAt = 0;
   bool opened = false;
-  while (baseN < 8 && readCp(look, lookAt)) {
+  while (readCp(look, lookAt)) {
     if (look == kRubyOpen) {
       opened = true;
       break;
     }
-    if (look == '\n' || look == '\r' || look == kNoteOpen || !isRubyBase(look)) {
+    if (baseN >= 8 || look == '\n' || look == '\r' || look == kNoteOpen || !isRubyBase(look)) {
       unread(look, lookAt);
       break;
     }
@@ -867,6 +868,25 @@ void Utf8AtomReader::ingest(const uint32_t cp, const uint32_t at) {
   pushChar(cp, at);
 }
 
+bool Utf8AtomReader::readByte(uint8_t& b) {
+  if (unreadByte >= 0) {
+    b = static_cast<uint8_t>(unreadByte);
+    unreadByte = -1;
+    pos += 1;
+    return true;
+  }
+  if (!file || eof) {
+    eof = true;
+    return false;
+  }
+  if (file->read(&b, 1) != 1) {
+    eof = true;
+    return false;
+  }
+  pos += 1;
+  return true;
+}
+
 bool Utf8AtomReader::readCp(uint32_t& cp, uint32_t& at) {
   if (pendingN > 0) {
     --pendingN;
@@ -874,50 +894,52 @@ bool Utf8AtomReader::readCp(uint32_t& cp, uint32_t& at) {
     at = pendingAt[pendingN];
     return true;
   }
-  if (!file || eof) {
-    eof = true;
-    return false;
-  }
   at = pos;
-  uint8_t buf[4];
-  const int n = file->read(buf, 1);
-  if (n != 1) {
-    eof = true;
+  uint8_t b0 = 0;
+  if (!readByte(b0)) {
     return false;
   }
-  pos += 1;
-  const uint8_t b0 = buf[0];
-  int extra = 0;
-  uint32_t v = b0;
-  if ((b0 & 0x80) == 0) {
+  if ((b0 & 0x80u) == 0) {
     cp = b0;
     return true;
   }
-  if ((b0 & 0xE0) == 0xC0) {
+  int extra = 0;
+  uint32_t v = 0;
+  uint32_t minCp = 0;
+  if ((b0 & 0xE0u) == 0xC0u) {
     extra = 1;
-    v = b0 & 0x1F;
-  } else if ((b0 & 0xF0) == 0xE0) {
+    v = b0 & 0x1Fu;
+    minCp = 0x80u;
+  } else if ((b0 & 0xF0u) == 0xE0u) {
     extra = 2;
-    v = b0 & 0x0F;
-  } else if ((b0 & 0xF8) == 0xF0) {
+    v = b0 & 0x0Fu;
+    minCp = 0x800u;
+  } else if ((b0 & 0xF8u) == 0xF0u) {
     extra = 3;
-    v = b0 & 0x07;
+    v = b0 & 0x07u;
+    minCp = 0x10000u;
   } else {
-    cp = 0xFFFD;
+    cp = 0xFFFDu;
     return true;
   }
-  if (file->read(buf, static_cast<size_t>(extra)) != extra) {
-    eof = true;
-    cp = 0xFFFD;
-    return true;
-  }
-  pos += static_cast<uint32_t>(extra);
   for (int i = 0; i < extra; ++i) {
-    if ((buf[i] & 0xC0) != 0x80) {
-      cp = 0xFFFD;
+    uint8_t bx = 0;
+    if (!readByte(bx)) {
+      cp = 0xFFFDu;
       return true;
     }
-    v = (v << 6) | (buf[i] & 0x3F);
+    if ((bx & 0xC0u) != 0x80u) {
+      // Leave a valid ASCII or lead byte in the stream for the next read.
+      unreadByte = bx;
+      pos -= 1;
+      cp = 0xFFFDu;
+      return true;
+    }
+    v = (v << 6) | (bx & 0x3Fu);
+  }
+  if (v < minCp || v > 0x10FFFFu || (v >= 0xD800u && v <= 0xDFFFu)) {
+    cp = 0xFFFDu;
+    return true;
   }
   cp = v;
   return true;

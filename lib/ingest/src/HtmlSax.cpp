@@ -11,6 +11,8 @@ char HtmlSax::lower(const char c) {
   return c;
 }
 
+bool HtmlSax::isWs(const int c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
 void HtmlSax::bind(const char* d, const size_t n) {
   data = d;
   len = n;
@@ -69,18 +71,23 @@ bool HtmlSax::ensure(const size_t n) {
   return winI < winLen;
 }
 
-int HtmlSax::peek() {
-  if (!ensure(1)) {
+int HtmlSax::peekAt(const size_t off) {
+  if (!ensure(off + 1)) {
     return -1;
   }
   if (data) {
-    if (i >= len) {
+    if (i + off >= len) {
       return -1;
     }
-    return static_cast<unsigned char>(data[i]);
+    return static_cast<unsigned char>(data[i + off]);
   }
-  return static_cast<unsigned char>(win[winI]);
+  if (winI + off >= winLen) {
+    return -1;
+  }
+  return static_cast<unsigned char>(win[winI + off]);
 }
+
+int HtmlSax::peek() { return peekAt(0); }
 
 int HtmlSax::take() {
   const int c = peek();
@@ -97,32 +104,30 @@ int HtmlSax::take() {
 }
 
 void HtmlSax::skipWs() {
-  for (;;) {
-    const int c = peek();
-    if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
-      break;
-    }
+  while (isWs(peek())) {
     take();
   }
 }
 
 bool HtmlSax::parseComment() {
-  // caller already consumed '!' of "!--" or we consume from current
-  while (ensure(3)) {
-    if (peek() == '-' ) {
-      take();
-      if (peek() == '-') {
-        take();
-        if (peek() == '>') {
-          take();
-          return true;
-        }
-      }
-      continue;
+  // Caller already consumed "<!--". Track a 2-dash sliding window so any
+  // odd dash run ending in "-->" (e.g. "<!-- note --->") terminates cleanly.
+  int dashes = 0;
+  for (;;) {
+    const int c = take();
+    if (c < 0) {
+      return true;
     }
-    take();
+    if (c == '-') {
+      if (dashes < 2) {
+        ++dashes;
+      }
+    } else if (c == '>' && dashes >= 2) {
+      return true;
+    } else {
+      dashes = 0;
+    }
   }
-  return true;
 }
 
 bool HtmlSax::parseTag() {
@@ -133,12 +138,12 @@ bool HtmlSax::parseTag() {
   int c = peek();
   if (c == '!') {
     take();
-    if (peek() == '-' ) {
+    if (peek() == '-') {
       take();
       if (peek() == '-') {
         take();
         parseComment();
-        return next();
+        return false;
       }
     }
     while ((c = peek()) >= 0 && c != '>') {
@@ -147,7 +152,7 @@ bool HtmlSax::parseTag() {
     if (peek() == '>') {
       take();
     }
-    return next();
+    return false;
   }
   if (c == '?') {
     take();
@@ -157,7 +162,7 @@ bool HtmlSax::parseTag() {
     if (peek() == '>') {
       take();
     }
-    return next();
+    return false;
   }
   bool end = false;
   if (c == '/') {
@@ -191,7 +196,12 @@ bool HtmlSax::parseTag() {
   nattrs = 0;
   bool empty = false;
   while ((c = peek()) >= 0 && c != '>') {
-    if (c == '/' && ensure(2)) {
+    skipWs();
+    c = peek();
+    if (c < 0 || c == '>') {
+      break;
+    }
+    if (c == '/') {
       take();
       if (peek() == '>') {
         take();
@@ -202,14 +212,9 @@ bool HtmlSax::parseTag() {
       }
       continue;
     }
-    skipWs();
-    c = peek();
-    if (c < 0 || c == '>') {
-      break;
-    }
     char key[24];
     size_t keyN = 0;
-    while ((c = peek()) >= 0 && c != '=' && c != ' ' && c != '>' && c != '/') {
+    while ((c = peek()) >= 0 && c != '=' && !isWs(c) && c != '>' && c != '/') {
       if (keyN + 1 < sizeof(key)) {
         key[keyN++] = lower(static_cast<char>(take()));
       } else {
@@ -246,7 +251,10 @@ bool HtmlSax::parseTag() {
           take();
         }
       } else {
-        while ((c = peek()) >= 0 && c != ' ' && c != '>') {
+        while ((c = peek()) >= 0 && !isWs(c) && c != '>') {
+          if (c == '/' && peekAt(1) == '>') {
+            break;
+          }
           if (valN + 1 < sizeof(val)) {
             val[valN++] = static_cast<char>(take());
           } else {
@@ -301,64 +309,128 @@ bool HtmlSax::parseText() {
       if (ntext + 4 >= sizeof(text)) {
         break;
       }
-      take();
-      char ent[8];
+      auto emitCp = [&](const uint32_t cp) {
+        if (cp == 0 || (cp >= 0xD800u && cp <= 0xDFFFu) || cp > 0x10FFFFu) {
+          return;
+        }
+        if (cp < 0x80u) {
+          text[ntext++] = static_cast<char>(cp);
+        } else if (cp < 0x800u) {
+          text[ntext++] = static_cast<char>(0xC0u | (cp >> 6));
+          text[ntext++] = static_cast<char>(0x80u | (cp & 0x3Fu));
+        } else if (cp < 0x10000u) {
+          text[ntext++] = static_cast<char>(0xE0u | (cp >> 12));
+          text[ntext++] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+          text[ntext++] = static_cast<char>(0x80u | (cp & 0x3Fu));
+        } else {
+          text[ntext++] = static_cast<char>(0xF0u | (cp >> 18));
+          text[ntext++] = static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+          text[ntext++] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+          text[ntext++] = static_cast<char>(0x80u | (cp & 0x3Fu));
+        }
+      };
+      // Peek ahead for a complete &...; entity before consuming anything past '&'.
+      char ent[12];
       size_t en = 0;
-      while (peek() >= 0 && peek() != ';' && peek() != '<' && en + 1 < sizeof(ent)) {
-        ent[en++] = static_cast<char>(take());
+      bool semi = false;
+      for (size_t k = 0; k + 1 < sizeof(ent); ++k) {
+        const int ch = peekAt(1 + k);
+        if (ch < 0 || ch == '<' || ch == '&' || isWs(ch)) {
+          break;
+        }
+        if (ch == ';') {
+          semi = true;
+          break;
+        }
+        ent[en++] = static_cast<char>(ch);
       }
       ent[en] = 0;
-      if (peek() == ';') {
-        take();
-      }
-      if (strcmp(ent, "amp") == 0) {
-        text[ntext++] = '&';
-      } else if (strcmp(ent, "lt") == 0) {
-        text[ntext++] = '<';
-      } else if (strcmp(ent, "gt") == 0) {
-        text[ntext++] = '>';
-      } else if (strcmp(ent, "quot") == 0) {
-        text[ntext++] = '"';
-      } else if (strcmp(ent, "apos") == 0) {
-        text[ntext++] = '\'';
-      } else if (strcmp(ent, "nbsp") == 0) {
-        text[ntext++] = static_cast<char>(0xC2);
-        text[ntext++] = static_cast<char>(0xA0);
-      } else if (ent[0] == '#') {
+      bool handled = false;
+      if (semi && en > 0) {
         uint32_t cp = 0;
-        size_t ei = 1;
-        const bool hex = ent[1] == 'x' || ent[1] == 'X';
-        if (hex) {
-          ei = 2;
-        }
-        while (ent[ei]) {
-          const char d = ent[ei++];
+        bool valid = true;
+        if (strcmp(ent, "amp") == 0) {
+          cp = '&';
+        } else if (strcmp(ent, "lt") == 0) {
+          cp = '<';
+        } else if (strcmp(ent, "gt") == 0) {
+          cp = '>';
+        } else if (strcmp(ent, "quot") == 0) {
+          cp = '"';
+        } else if (strcmp(ent, "apos") == 0) {
+          cp = '\'';
+        } else if (strcmp(ent, "nbsp") == 0) {
+          cp = 0x00A0u;
+        } else if (strcmp(ent, "mdash") == 0) {
+          cp = 0x2014u;
+        } else if (strcmp(ent, "ndash") == 0) {
+          cp = 0x2013u;
+        } else if (strcmp(ent, "hellip") == 0) {
+          cp = 0x2026u;
+        } else if (strcmp(ent, "ldquo") == 0) {
+          cp = 0x201Cu;
+        } else if (strcmp(ent, "rdquo") == 0) {
+          cp = 0x201Du;
+        } else if (strcmp(ent, "lsquo") == 0) {
+          cp = 0x2018u;
+        } else if (strcmp(ent, "rsquo") == 0) {
+          cp = 0x2019u;
+        } else if (strcmp(ent, "middot") == 0) {
+          cp = 0x00B7u;
+        } else if (strcmp(ent, "times") == 0) {
+          cp = 0x00D7u;
+        } else if (strcmp(ent, "copy") == 0) {
+          cp = 0x00A9u;
+        } else if (strcmp(ent, "reg") == 0) {
+          cp = 0x00AEu;
+        } else if (ent[0] == '#') {
+          size_t ei = 1;
+          const bool hex = ent[1] == 'x' || ent[1] == 'X';
           if (hex) {
-            const int v = (d >= '0' && d <= '9')   ? d - '0'
-                          : (d >= 'a' && d <= 'f') ? d - 'a' + 10
-                          : (d >= 'A' && d <= 'F') ? d - 'A' + 10
-                                                   : -1;
-            if (v < 0) {
+            ei = 2;
+          }
+          bool any = false;
+          while (ent[ei]) {
+            const char d = ent[ei++];
+            if (hex) {
+              const int v = (d >= '0' && d <= '9')   ? d - '0'
+                            : (d >= 'a' && d <= 'f') ? d - 'a' + 10
+                            : (d >= 'A' && d <= 'F') ? d - 'A' + 10
+                                                     : -1;
+              if (v < 0) {
+                valid = false;
+                break;
+              }
+              any = true;
+              if (cp <= 0x10FFFFu) {
+                cp = (cp << 4) | static_cast<uint32_t>(v);
+              }
+            } else if (d >= '0' && d <= '9') {
+              any = true;
+              if (cp <= 0x10FFFFu) {
+                cp = cp * 10u + static_cast<uint32_t>(d - '0');
+              }
+            } else {
+              valid = false;
               break;
             }
-            cp = (cp << 4) | static_cast<uint32_t>(v);
-          } else if (d >= '0' && d <= '9') {
-            cp = cp * 10 + static_cast<uint32_t>(d - '0');
-          } else {
-            break;
           }
+          if (!any) {
+            valid = false;
+          }
+        } else {
+          valid = false;
         }
-        if (cp < 0x80) {
-          text[ntext++] = static_cast<char>(cp);
-        } else if (cp < 0x800) {
-          text[ntext++] = static_cast<char>(0xC0 | (cp >> 6));
-          text[ntext++] = static_cast<char>(0x80 | (cp & 0x3F));
-        } else if (cp < 0x10000) {
-          text[ntext++] = static_cast<char>(0xE0 | (cp >> 12));
-          text[ntext++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-          text[ntext++] = static_cast<char>(0x80 | (cp & 0x3F));
+        if (valid) {
+          for (size_t s = 0; s < en + 2; ++s) {
+            take();
+          }
+          emitCp(cp);
+          handled = true;
         }
-      } else {
+      }
+      if (!handled) {
+        take();
         text[ntext++] = '&';
       }
       continue;
@@ -389,7 +461,10 @@ bool HtmlSax::next() {
       return false;
     }
     if (c == '<') {
-      return parseTag();
+      if (parseTag()) {
+        return true;
+      }
+      continue;
     }
     if (parseText()) {
       return true;

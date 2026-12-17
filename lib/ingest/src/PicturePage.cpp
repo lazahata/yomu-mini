@@ -113,13 +113,15 @@ uint8_t jpegExifOrientation(HalFile& image) {
                          (static_cast<uint32_t>(tiff[off + 2]) << 8) | static_cast<uint32_t>(tiff[off + 3]));
           };
           const uint32_t ifd = r32(4);
-          if (ifd + 2 <= tiffLen) {
+          if (ifd <= tiffLen && tiffLen - ifd >= 2u) {
             const uint16_t entries = r16(ifd);
+            const uint32_t avail = tiffLen - ifd - 2u;
             for (uint16_t i = 0; i < entries; ++i) {
-              const uint32_t e = ifd + 2u + static_cast<uint32_t>(i) * 12u;
-              if (e + 12u > tiffLen) {
+              const uint32_t entOff = static_cast<uint32_t>(i) * 12u;
+              if (entOff > avail || avail - entOff < 12u) {
                 break;
               }
+              const uint32_t e = ifd + 2u + entOff;
               if (r16(e) == 0x0112u && r16(e + 2) == 3u && r32(e + 4) == 1u) {
                 const uint16_t v = r16(e + 8);
                 if (v >= 1 && v <= 8) {
@@ -612,8 +614,10 @@ bool PictureWriter::begin(const char* path, const uint16_t w, const uint16_t h, 
       const uint16_t count = static_cast<uint16_t>(hdr[4] | (hdr[5] << 8));
       const uint16_t pw = static_cast<uint16_t>(hdr[6] | (hdr[7] << 8));
       const uint16_t ph = static_cast<uint16_t>(hdr[8] | (hdr[9] << 8));
+      const uint64_t fsz = probe.fileSize();
       probe.close();
-      if (magic == kPictureMagic && pw == w && ph == h && count <= kMaxPictures) {
+      const uint64_t needBytes = static_cast<uint64_t>(kPicturePixels) + static_cast<uint64_t>(count) * pageBytes;
+      if (magic == kPictureMagic && pw == w && ph == h && count <= kMaxPictures && fsz >= needBytes) {
         out = Storage.open(path, O_RDWR);
         if (out) {
           n = count;
@@ -706,7 +710,7 @@ uint16_t PictureWriter::addJpeg(HalFile& image) {
   }
   const uint16_t oriW = swapped ? srcH : srcW;
   const uint16_t oriH = swapped ? srcW : srcH;
-  const FitBox fit = containFit(oriW, oriH, pageW, pageH);
+  FitBox fit = containFit(oriW, oriH, pageW, pageH);
   if (fit.w == 0 || fit.h == 0) {
     return 0;
   }
@@ -723,12 +727,9 @@ uint16_t PictureWriter::addJpeg(HalFile& image) {
     return 0;
   }
   memset(sink.zeros, 0, rowBytes);
-  if (!allocSink(sink, heap, fit.w)) {
-    return 0;
-  }
 
   PsramBuf grayHold;
-  const size_t pixels = static_cast<size_t>(fit.w) * fit.h;
+  size_t pixels = static_cast<size_t>(fit.w) * fit.h;
   if (orient != 1) {
     PsramBuf sumHold;
     PsramBuf cntHold;
@@ -744,7 +745,7 @@ uint16_t PictureWriter::addJpeg(HalFile& image) {
       dec.oriSums = reinterpret_cast<uint16_t*>(sumHold.ptr);
       dec.oriCounts = cntHold.ptr;
       const JRESULT jr = jd_decomp(&jd, jpegOutput, scale);
-      if (dec.ioError || jr != JDR_OK || !grayHold.alloc(pixels) || !seekSlot()) {
+      if (dec.ioError || jr != JDR_OK || !grayHold.alloc(pixels) || !allocSink(sink, heap, fit.w) || !seekSlot()) {
         LOG_INF("PIC", "jpeg orient %u decode %d", orient, static_cast<int>(jr));
         return 0;
       }
@@ -759,9 +760,23 @@ uint16_t PictureWriter::addJpeg(HalFile& image) {
       }
       return commit(oriW, oriH);
     }
-    // If PSRAM was unavailable for oriented accumulation, fall through to unrotated streaming.
+    // If PSRAM was unavailable for oriented accumulation, recompute fit for unrotated streaming.
+    if (swapped) {
+      fit = containFit(srcW, srcH, pageW, pageH);
+      if (fit.w == 0 || fit.h == 0) {
+        return 0;
+      }
+      sink.offX = fit.x;
+      sink.fitY = fit.y;
+      sink.fitW = fit.w;
+      sink.fitH = fit.h;
+      pixels = static_cast<size_t>(fit.w) * fit.h;
+    }
   }
 
+  if (!allocSink(sink, heap, fit.w)) {
+    return 0;
+  }
   if (grayHold.alloc(pixels)) {
     sink.grayBuf = grayHold.ptr;
   }
@@ -874,7 +889,7 @@ uint16_t PictureWriter::addPng(HalFile& image) {
 
 bool pictureRead(const char* path, const uint16_t id, const uint16_t pageW, const uint16_t pageH, uint8_t* dst,
                  const size_t dstBytes) {
-  if (!path || !dst || id == 0 || pageW == 0 || pageH == 0) {
+  if (!path || !dst || id == 0 || id > kMaxPictures || pageW == 0 || pageH == 0) {
     return false;
   }
   const size_t need = pictureRowBytes(pageW) * pageH;

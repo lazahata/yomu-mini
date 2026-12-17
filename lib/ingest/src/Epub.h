@@ -61,7 +61,7 @@ class EpubBook {
     WritingMode mode = WritingMode::VerticalRl;
     char title[64]{};
   };
-  const Spine& spine(uint16_t i) const { return items[i]; }
+  const Spine* spine(uint16_t i) const { return (items && i < nSpine) ? &items[i] : nullptr; }
 
   struct TocEntry {
     char title[80]{};

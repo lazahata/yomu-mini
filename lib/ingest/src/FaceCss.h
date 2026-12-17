@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Atom.h"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -18,8 +20,6 @@ namespace ts {
 // A long advance sheet has about a thousand simple rules, so the cap is past 96.
 constexpr uint16_t kMaxFaceRules = 1536;
 constexpr uint8_t kFaceEmNone = 0xFFu;
-constexpr uint8_t kFaceSerif = 1;
-constexpr uint8_t kFaceSans = 2;
 
 struct FaceRule {
   char tag[12]{};

@@ -134,10 +134,11 @@ class PageLayouter {
   uint16_t deferredId = 0;
 
   bool columnClosed = false;
+  bool gridValid = false;
   uint8_t lastBox = 0;
 
   bool recomputeGrid();
-  void resetCursor();
+  void resetCursor(bool keepIndent = false);
   int16_t charAdvance(uint32_t cp, bool tcy, int16_t em) const;
   // Half an em when the previous glyph on this column is a closing bracket
   // and `cp` is an opening bracket. Zero at a column or line start.

@@ -40,12 +40,14 @@ class HtmlSax {
 
   bool ensure(size_t n);
   int peek();
+  int peekAt(size_t off);
   int take();
   void skipWs();
   bool parseTag();
   bool parseText();
   bool parseComment();
   static char lower(char c);
+  static bool isWs(int c);
 };
 
 }  // namespace ts

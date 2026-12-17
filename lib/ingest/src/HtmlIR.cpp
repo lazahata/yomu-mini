@@ -23,6 +23,13 @@ bool isSkip(const char* name) {
   return eq(name, "script") || eq(name, "style") || eq(name, "head") || eq(name, "rp");
 }
 
+bool isVoidTag(const char* name) {
+  return eq(name, "area") || eq(name, "base") || eq(name, "br") || eq(name, "col") || eq(name, "embed") ||
+         eq(name, "hr") || eq(name, "img") || eq(name, "input") || eq(name, "link") || eq(name, "meta") ||
+         eq(name, "param") || eq(name, "source") || eq(name, "track") || eq(name, "wbr") || eq(name, "pagebreak") ||
+         eq(name, "mbp:pagebreak");
+}
+
 bool isPara(const char* name) { return eq(name, "p") || eq(name, "li") || eq(name, "tr"); }
 
 bool isHeading(const char* name) { return name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && name[2] == 0; }
@@ -101,7 +108,9 @@ int startEmFromClass(const HtmlSax& sax) {
         if (*n < '0' || *n > '9') {
           return -1;
         }
-        v = v * 10 + (*n - '0');
+        if (v < 1000000) {
+          v = v * 10 + (*n - '0');
+        }
         ++n;
       }
       if (v >= 0 && v <= 20) {
@@ -142,7 +151,9 @@ int classEm(const HtmlSax& sax, const char* prefix) {
       if (n < e && *n >= '0' && *n <= '9') {
         int v = 0;
         while (n < e && *n >= '0' && *n <= '9') {
-          v = v * 10 + (*n - '0');
+          if (v < 1000000) {
+            v = v * 10 + (*n - '0');
+          }
           ++n;
         }
         return v > 20 ? 20 : v;
@@ -174,7 +185,9 @@ int classEmPct(const HtmlSax& sax, const char* prefix) {
       if (n < e && *n >= '0' && *n <= '9') {
         int whole = 0;
         while (n < e && *n >= '0' && *n <= '9') {
-          whole = whole * 10 + (*n - '0');
+          if (whole < 1000000) {
+            whole = whole * 10 + (*n - '0');
+          }
           ++n;
         }
         if (static_cast<size_t>(e - n) >= 2 && n[0] == 'e' && n[1] == 'm') {
@@ -259,23 +272,6 @@ void appendTitleCp(char* buf, uint8_t& n, const size_t cap, const uint32_t cp) {
   buf[n] = 0;
 }
 
-void appendUtf8(uint32_t* cps, uint8_t& n, const uint8_t cap, const char* s, const uint16_t slen) {
-  const unsigned char* p = reinterpret_cast<const unsigned char*>(s);
-  const unsigned char* end = p + slen;
-  while (p < end && n < cap) {
-    const unsigned char* next = p;
-    const uint32_t cp = utf8NextCodepoint(&next);
-    if (next == p) {
-      break;
-    }
-    p = next;
-    if (cp == 0) {
-      break;
-    }
-    cps[n++] = cp;
-  }
-}
-
 bool isWsCp(const uint32_t cp) { return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r' || cp == 0xA0; }
 
 Atom chAtom(const uint32_t cp, const uint32_t* ruby, const uint8_t rubyN, const uint8_t emphasis) {
@@ -345,7 +341,9 @@ int cidFromSrc(const char* src) {
       }
       int v = 0;
       while (*n >= '0' && *n <= '9') {
-        v = v * 10 + (*n - '0');
+        if (v < 1000000) {
+          v = v * 10 + (*n - '0');
+        }
         ++n;
       }
       return v;
@@ -409,7 +407,9 @@ int heightEmOf(const HtmlSax& sax) {
       const char* n = s + pn;
       if (n < e && *n >= '0' && *n <= '9') {
         while (n < e && *n >= '0' && *n <= '9') {
-          v = v * 10 + (*n - '0');
+          if (v < 1000000) {
+            v = v * 10 + (*n - '0');
+          }
           ++n;
         }
         if (v > 0 && v <= 8) {
@@ -422,13 +422,30 @@ int heightEmOf(const HtmlSax& sax) {
   return -1;
 }
 
+bool eqPrefixI(const char* s, const size_t avail, const char* lit) {
+  const size_t n = strlen(lit);
+  if (avail < n) {
+    return false;
+  }
+  for (size_t i = 0; i < n; ++i) {
+    char c = s[i];
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+    if (c != lit[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool sliceHas(const char* s, const size_t n, const char* lit) {
   const size_t m = strlen(lit);
   if (m == 0 || n < m) {
     return false;
   }
   for (size_t i = 0; i + m <= n; ++i) {
-    if (memcmp(s + i, lit, m) == 0) {
+    if (eqPrefixI(s + i, n - i, lit)) {
       return true;
     }
   }
@@ -489,9 +506,9 @@ bool sniffWritingMode(const char* data, const size_t len, WritingMode& mode) {
       ++i;
       continue;
     }
-    if (i + 6 <= cap && memcmp(data + i, "<style", 6) == 0) {
+    if (eqPrefixI(data + i, cap - i, "<style")) {
       size_t j = i + 6;
-      while (j + 8 <= cap && memcmp(data + j, "</style>", 8) != 0) {
+      while (j + 7 <= cap && !eqPrefixI(data + j, cap - j, "</style")) {
         ++j;
       }
       bool found = false;
@@ -503,8 +520,8 @@ bool sniffWritingMode(const char* data, const size_t len, WritingMode& mode) {
       i = j;
       continue;
     }
-    const bool html = i + 5 <= cap && memcmp(data + i, "<html", 5) == 0;
-    const bool body = i + 5 <= cap && memcmp(data + i, "<body", 5) == 0;
+    const bool html = eqPrefixI(data + i, cap - i, "<html");
+    const bool body = eqPrefixI(data + i, cap - i, "<body");
     if (html || body) {
       size_t j = i;
       while (j < cap && data[j] != '>') {
@@ -539,18 +556,17 @@ bool textOutsideTagsIsLong(const char* data, const size_t len) {
     const unsigned char c = static_cast<unsigned char>(data[i]);
     if (skip != 0) {
       const char* end = skip == 1 ? "</style" : "</script";
-      const size_t en = skip == 1 ? 7 : 8;
-      if (i + en <= len && memcmp(data + i, end, en) == 0) {
+      if (eqPrefixI(data + i, len - i, end)) {
         skip = 0;
       }
       continue;
     }
     if (c == '<') {
-      if (i + 6 <= len && (memcmp(data + i, "<style", 6) == 0 || memcmp(data + i, "<STYLE", 6) == 0)) {
+      if (eqPrefixI(data + i, len - i, "<style")) {
         skip = 1;
         continue;
       }
-      if (i + 7 <= len && (memcmp(data + i, "<script", 7) == 0 || memcmp(data + i, "<SCRIPT", 7) == 0)) {
+      if (eqPrefixI(data + i, len - i, "<script")) {
         skip = 2;
         continue;
       }
@@ -724,7 +740,7 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
   HtmlIRResult local{};
   HtmlIRResult& res = result ? *result : local;
 
-  bool inBody = false;
+  bool emitFailed = false;
   int skipDepth = 0;
   int rubyDepth = 0;
   int tcyDepth = 0;
@@ -748,6 +764,9 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
   uint8_t titleN = 0;
 
   auto emit = [&](const Atom& a, const uint32_t pos) -> bool {
+    if (emitFailed) {
+      return false;
+    }
     if (a.kind == AtomKind::Gap) {
       if (lastWasGap || lastWasCol) {
         return true;
@@ -765,7 +784,11 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
       lastWasCol = false;
       lastWasGlyph = a.kind == AtomKind::Ch || a.kind == AtomKind::Tcy || a.kind == AtomKind::Group;
     }
-    return emitAtom(sink, a, pos);
+    if (!emitAtom(sink, a, pos)) {
+      emitFailed = true;
+      return false;
+    }
+    return true;
   };
 
   int depth = 0;
@@ -880,7 +903,7 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
   auto emitText2 = [&](const char* s, const uint16_t n, const uint32_t pos) {
     const unsigned char* p = reinterpret_cast<const unsigned char*>(s);
     const unsigned char* end = p + n;
-    while (p < end) {
+    while (p < end && !emitFailed) {
       const unsigned char* next = p;
       const uint32_t cp = utf8NextCodepoint(&next);
       if (next == p) {
@@ -921,36 +944,20 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
       }
       ++textCount;
       if (capturingTitle) {
-        unsigned char tmp[4];
-        int tn = 0;
-        if (cp < 0x80) {
-          tmp[tn++] = static_cast<unsigned char>(cp);
-        } else if (cp < 0x800) {
-          tmp[tn++] = static_cast<unsigned char>(0xC0 | (cp >> 6));
-          tmp[tn++] = static_cast<unsigned char>(0x80 | (cp & 0x3F));
-        } else if (cp < 0x10000) {
-          tmp[tn++] = static_cast<unsigned char>(0xE0 | (cp >> 12));
-          tmp[tn++] = static_cast<unsigned char>(0x80 | ((cp >> 6) & 0x3F));
-          tmp[tn++] = static_cast<unsigned char>(0x80 | (cp & 0x3F));
-        }
-        if (titleN + tn < sizeof(titleBuf) - 1) {
-          memcpy(titleBuf + titleN, tmp, static_cast<size_t>(tn));
-          titleN = static_cast<uint8_t>(titleN + tn);
-          titleBuf[titleN] = 0;
-        }
+        appendTitleCp(titleBuf, titleN, sizeof(titleBuf), cp);
       }
       emitCh(cp, nullptr, 0, pos);
     }
   };
-  (void)appendUtf8;
 
-  while (sax.next()) {
+  while (!emitFailed && sax.next()) {
     if (sax.kind == HtmlSax::Kind::Text) {
       emitText2(sax.text, sax.ntext, sax.pos);
       continue;
     }
     if (sax.kind == HtmlSax::Kind::Start || sax.kind == HtmlSax::Kind::Empty) {
-      if (sax.kind == HtmlSax::Kind::Start && !isSkip(sax.name) && skipDepth == 0) {
+      const bool isEmpty = (sax.kind == HtmlSax::Kind::Empty) || isVoidTag(sax.name);
+      if (!isEmpty && !isSkip(sax.name) && skipDepth == 0) {
         ++depth;
         uint8_t scale = curScale;
         uint8_t bold = curBold;
@@ -1036,7 +1043,6 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
           res.hasMode = true;
         }
         if (eq(sax.name, "body")) {
-          inBody = true;
           if (sax.hasClass("p-image") || sax.hasClass("p-cover") || sax.hasClassPrefix("p-tobira")) {
             pictureBody = true;
           }
@@ -1049,7 +1055,7 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
         sink.anchor(sink.ctx, id);
       }
       if (isSkip(sax.name)) {
-        if (sax.kind == HtmlSax::Kind::Start) {
+        if (!isEmpty) {
           ++skipDepth;
         }
         continue;
@@ -1057,17 +1063,17 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
       if (skipDepth > 0) {
         continue;
       }
-      if (sax.kind == HtmlSax::Kind::Start && isTocContainer(sax) && tocTop < 8) {
+      if (!isEmpty && isTocContainer(sax) && tocTop < 8) {
         tocStack[tocTop++] = depth;
         sawToc = true;
       }
       const int em = startEmFromClass(sax);
-      if (sax.kind == HtmlSax::Kind::Start && indentTop < 15) {
+      if (!isEmpty && indentTop < 15) {
         indentStack[indentTop++] = indent;
         if (em >= 0) {
           indent = em;
         }
-      } else if (em >= 0) {
+      } else if (!isEmpty && em >= 0) {
         indent = em;
       }
 
@@ -1120,7 +1126,7 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
       } else if (isPara(sax.name) || eq(sax.name, "div")) {
         // Vertical 行頭 is m-top. Horizontal 行頭 is m-left. The other axis only separates the line.
         const bool vert = res.mode != WritingMode::HorizontalTb;
-        if (sax.kind == HtmlSax::Kind::Start && sideMargin(sax) && lineTop < 8) {
+        if (!isEmpty && sideMargin(sax) && lineTop < 8) {
           const int head = classEm(sax, vert ? "m-top-" : "m-left-");
           const int before = classEmPct(sax, vert ? "m-right-" : "m-top-");
           const int after = classEmPct(sax, vert ? "m-left-" : "m-bottom-");
@@ -1262,6 +1268,8 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
                 t.kind = AtomKind::Tcy;
                 t.cp = digits[0];
                 t.tcyCount = dN;
+                t.emphasis = curEmph;
+                stamp(t);
                 for (uint8_t i = 0; i < dN; ++i) {
                   t.tcy[i] = digits[i];
                   if (capturingTitle) {
@@ -1512,8 +1520,7 @@ static bool htmlFromSax(HtmlSax& sax, const AtomSink sink, HtmlIRResult* result)
   if (titleBuf[0]) {
     snprintf(res.title, sizeof(res.title), "%s", titleBuf);
   }
-  (void)inBody;
-  return true;
+  return !emitFailed;
 }
 
 }  // namespace ts
