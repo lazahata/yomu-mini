@@ -7,7 +7,9 @@
 #include <lwip/sockets.h>
 
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
+#include <strings.h>
 #include <vector>
 
 #include "app/BookCache.h"
@@ -15,13 +17,95 @@
 
 namespace xfer {
 
-// Appends `s` to `out`, escaping '"' and '\' so it stays valid inside a JSON string.
-void appendJsonEscaped(std::string& out, const char* s) {
-  for (const char* p = s; *p; ++p) {
-    if (*p == '"' || *p == '\\') {
-      out.push_back('\\');
+namespace {
+
+constexpr size_t kMaxSegmentBytes = 255;
+constexpr size_t kMaxNormalizedPathBytes = 512;
+
+bool isFatIllegalChar(const char c) {
+  return c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|';
+}
+
+bool isSystemVolumeInfo(const char* seg, const size_t len) {
+  constexpr char kSvi[] = "System Volume Information";
+  constexpr size_t kSviLen = sizeof(kSvi) - 1;
+  return len == kSviLen && strncasecmp(seg, kSvi, kSviLen) == 0;
+}
+
+bool deleteDirContentsImpl(const char* path, const int depth) {
+  if (depth >= kMaxDeleteDepth) {
+    LOG_ERR("XFER", "Delete recursion limit exceeded at %s", path ? path : "");
+    return false;
+  }
+  std::vector<std::string> files;
+  std::vector<std::string> dirs;
+  files.reserve(32);
+  dirs.reserve(8);
+  {
+    HalFile dir = Storage.open(path);
+    if (!dir || !dir.isDirectory()) {
+      return false;
     }
-    out.push_back(*p);
+    // 768 B (kMaxNameBytes) filename scratch; kept off the recursive stack.
+    auto name = makeUniqueNoThrow<char[]>(HalFile::kMaxNameBytes);
+    if (!name) {
+      LOG_ERR("XFER", "OOM: delete name (%u bytes)", static_cast<unsigned>(HalFile::kMaxNameBytes));
+      return false;
+    }
+    for (HalFile file = dir.openNextFile(); file; file = dir.openNextFile()) {
+      if (file.getName(name.get(), HalFile::kMaxNameBytes) == 0) {
+        LOG_ERR("XFER", "Unreadable name in %s", path);
+        return false;
+      }
+      if (file.isDirectory()) {
+        dirs.emplace_back(name.get());
+      } else {
+        files.emplace_back(name.get());
+      }
+    }
+  }
+  for (const auto& name : files) {
+    pumpNetwork();
+    const std::string full = joinPath(path, name.c_str());
+    if (!Storage.remove(full.c_str())) {
+      LOG_ERR("XFER", "Failed to remove %s", full.c_str());
+      return false;
+    }
+    BookCache::removeFor(full.c_str());
+  }
+  files.clear();
+  files.shrink_to_fit();
+
+  for (const auto& name : dirs) {
+    pumpNetwork();
+    const std::string full = joinPath(path, name.c_str());
+    if (!deleteDirContentsImpl(full.c_str(), depth + 1) || !Storage.rmdir(full.c_str())) {
+      LOG_ERR("XFER", "Failed to remove dir %s", full.c_str());
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+// Appends `s` to `out`, escaping '"', '\', and ASCII control chars (< 0x20) as \u00XX.
+void appendJsonEscaped(std::string& out, const char* s) {
+  if (!s) {
+    return;
+  }
+  for (const char* p = s; *p; ++p) {
+    const unsigned char c = static_cast<unsigned char>(*p);
+    if (c == '"' || c == '\\') {
+      out.push_back('\\');
+      out.push_back(*p);
+    } else if (c < 0x20) {
+      char esc[7];
+      snprintf(esc, sizeof(esc), "\\u%04x", static_cast<unsigned>(c));
+      out += esc;
+    } else {
+      out.push_back(*p);
+    }
   }
 }
 
@@ -54,23 +138,124 @@ const char* basenameOf(const char* path) {
   return slash ? slash + 1 : path;
 }
 
-bool isProtectedPath(const char* path) {
-  const char* name = basenameOf(path);
-  return name[0] == '.' || strcmp(name, "System Volume Information") == 0;
+bool isValidSegment(const char* seg, const size_t len) {
+  if (!seg || len == 0 || len > kMaxSegmentBytes) {
+    return false;
+  }
+  if (seg[0] == '.') {
+    return false;
+  }
+  if (seg[len - 1] == ' ' || seg[len - 1] == '.') {
+    return false;
+  }
+  for (size_t i = 0; i < len; ++i) {
+    const unsigned char c = static_cast<unsigned char>(seg[i]);
+    if (c < 0x20 || c == 0x7F || isFatIllegalChar(seg[i])) {
+      return false;
+    }
+  }
+  if (isPartialName(seg, len) || isSystemVolumeInfo(seg, len)) {
+    return false;
+  }
+  return true;
 }
 
-bool isPartialName(const char* name) {
+bool isValidSegment(const char* seg) { return seg && isValidSegment(seg, strlen(seg)); }
+
+bool normalizeUserPath(const char* raw, const size_t len, std::string& out, const bool allowRoot) {
+  out.clear();
+  if (!raw || len == 0 || len > kMaxNormalizedPathBytes) {
+    return false;
+  }
+  for (size_t i = 0; i < len; ++i) {
+    const unsigned char c = static_cast<unsigned char>(raw[i]);
+    if (c < 0x20 || c == 0x7F || raw[i] == '\\') {
+      return false;
+    }
+  }
+  if (len == 1 && raw[0] == '/') {
+    if (!allowRoot) {
+      return false;
+    }
+    out = "/";
+    return true;
+  }
+  // Reject trailing slash (other than "/" handled above).
+  if (raw[len - 1] == '/') {
+    return false;
+  }
+  size_t pos = raw[0] == '/' ? 1 : 0;
+  std::string normalized;
+  normalized.reserve(len + 1);
+  while (pos < len) {
+    const char* slash = static_cast<const char*>(memchr(raw + pos, '/', len - pos));
+    const size_t segLen = slash ? static_cast<size_t>(slash - (raw + pos)) : (len - pos);
+    // Empty segment catches duplicate slashes ("//").
+    if (!isValidSegment(raw + pos, segLen)) {
+      return false;
+    }
+    normalized.push_back('/');
+    normalized.append(raw + pos, segLen);
+    if (!slash) {
+      break;
+    }
+    pos += segLen + 1;
+  }
+  if (normalized.empty() || normalized.size() > kMaxNormalizedPathBytes) {
+    return false;
+  }
+  out = std::move(normalized);
+  return true;
+}
+
+bool normalizeUserPath(const char* raw, std::string& out, const bool allowRoot) {
+  if (!raw) {
+    out.clear();
+    return false;
+  }
+  return normalizeUserPath(raw, strlen(raw), out, allowRoot);
+}
+
+bool normalizeUserPath(const std::string& raw, std::string& out, const bool allowRoot) {
+  return normalizeUserPath(raw.data(), raw.size(), out, allowRoot);
+}
+
+bool isProtectedPath(const char* path) {
+  if (!path || path[0] == '\0') {
+    return true;
+  }
+  if (strchr(path, '\\') != nullptr) {
+    return true;
+  }
+  const char* p = path;
+  while (*p) {
+    while (*p == '/') {
+      ++p;
+    }
+    if (*p == '\0') {
+      break;
+    }
+    const char* slash = strchr(p, '/');
+    const size_t segLen = slash ? static_cast<size_t>(slash - p) : strlen(p);
+    if (p[0] == '.' || isSystemVolumeInfo(p, segLen)) {
+      return true;
+    }
+    if (!slash) {
+      break;
+    }
+    p = slash + 1;
+  }
+  return false;
+}
+
+bool isPartialName(const char* name, const size_t n) {
   if (!name) {
     return false;
   }
-  const size_t n = strlen(name);
-  constexpr char kSuffix[] = ".partial";
-  constexpr size_t kLen = sizeof(kSuffix) - 1;
-  constexpr char kMeta[] = ".partial.meta";
-  constexpr size_t kMetaLen = sizeof(kMeta) - 1;
-  return (n >= kLen && memcmp(name + (n - kLen), kSuffix, kLen) == 0) ||
-         (n >= kMetaLen && memcmp(name + (n - kMetaLen), kMeta, kMetaLen) == 0);
+  return endsWithIgnoreCase(name, n, ".partial") || endsWithIgnoreCase(name, n, ".partial.meta");
 }
+
+bool isPartialName(const char* name) { return name && isPartialName(name, strlen(name)); }
 
 // Decimal only. Empty and any non-digit fail so a bad header cannot resume
 // at the wrong place.
@@ -132,8 +317,7 @@ uint32_t crc32Update(uint32_t crc, const uint8_t* data, const size_t len) {
   return crc;
 }
 
-// The macOS save panel appends ".ttf" again when the suggested name already
-// ends in it, so "Face.ttf" arrives as "Face.ttf.ttf".
+// Checks whether `tail` contains a ZIP End of Central Directory (PK\x05\x06) marker.
 bool tailHasEocd(const uint8_t* tail, const uint32_t n) {
   if (n < 22) {
     return false;
@@ -165,13 +349,18 @@ bool endsWithIgnoreCase(const char* s, size_t n, const char* ext) {
 
 // Final path for an upload. Fonts always land in /.yomu/fonts.
 bool resolveUploadDest(const char* dir, const char* name, std::string& dest) {
-  if (!name || name[0] == '\0' || strchr(name, '/') || strchr(name, '\\')) {
+  dest.clear();
+  if (!isValidSegment(name)) {
+    return false;
+  }
+  std::string normDir = "/";
+  if (dir && dir[0] != '\0' && !normalizeUserPath(dir, normDir, /*allowRoot=*/true)) {
     return false;
   }
   if (ReadingFont::isFontFilename(name)) {
     ReadingFont::migrate();
     char fileName[ReadingFont::kMaxFileName + 1];
-    if (!ReadingFont::copyFilename(fileName, sizeof(fileName), name)) {
+    if (!ReadingFont::copyFilename(fileName, sizeof(fileName), name) || !isValidSegment(fileName)) {
       return false;
     }
     char path[192];
@@ -179,8 +368,12 @@ bool resolveUploadDest(const char* dir, const char* name, std::string& dest) {
     dest = path;
     return true;
   }
-  dest = joinPath(!dir || dir[0] == '\0' ? "/" : dir, name);
-  return !dest.empty();
+  const std::string joined = joinPath(normDir.c_str(), name);
+  if (!normalizeUserPath(joined, dest, /*allowRoot=*/false) || isProtectedPath(dest.c_str())) {
+    dest.clear();
+    return false;
+  }
+  return true;
 }
 
 void pumpNetwork() {
@@ -188,73 +381,69 @@ void pumpNetwork() {
   yield();
 }
 
+int recvSlice(const int fd, void* buf, const size_t len, const uint32_t idleTimeoutMs, const unsigned long reqStartMs,
+              const uint32_t maxDurationMs) {
+  if (fd < 0 || (!buf && len > 0)) {
+    return -1;
+  }
+  const unsigned long idleStart = millis();
+  for (;;) {
+    pumpNetwork();
+    const int n = recv(fd, buf, len, 0);
+    if (n > 0) {
+      return n;
+    }
+    if (n == 0) {
+      return 0;
+    }
+    if (errno == EINTR) {
+      continue;
+    }
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      const unsigned long now = millis();
+      if (now - idleStart >= idleTimeoutMs) {
+        return -1;
+      }
+      if (maxDurationMs > 0 && now - reqStartMs >= maxDurationMs) {
+        return -1;
+      }
+      continue;
+    }
+    return -1;
+  }
+}
+
 bool writeAll(const int fd, const uint8_t* data, const size_t len) {
   if (fd < 0 || (!data && len > 0)) {
     return false;
   }
   size_t off = 0;
+  unsigned long lastProgressMs = millis();
   while (off < len) {
-    const int n = send(fd, data + off, len - off, 0);
-    if (n <= 0) {
-      if (n < 0 && errno == EINTR) {
-        continue;
-      }
-      return false;
-    }
-    off += static_cast<size_t>(n);
     pumpNetwork();
+    const int n = send(fd, data + off, len - off, 0);
+    if (n > 0) {
+      off += static_cast<size_t>(n);
+      lastProgressMs = millis();
+      continue;
+    }
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      if (millis() - lastProgressMs >= kUploadSocketTimeoutMs) {
+        return false;
+      }
+      continue;
+    }
+    return false;
   }
   return true;
 }
 
 // Removes directory contents (including hidden files the file list hides), then
 // the caller rmdirs `path`. Collects names first so we never mutate a directory
-// while iterating it. Recurses only for nested folders.
-bool deleteDirContents(const char* path) {
-  std::vector<std::string> files;
-  std::vector<std::string> dirs;
-  files.reserve(32);
-  dirs.reserve(8);
-  {
-    HalFile dir = Storage.open(path);
-    if (!dir || !dir.isDirectory()) {
-      return false;
-    }
-    auto name = makeUniqueNoThrow<char[]>(HalFile::kMaxNameBytes);
-    if (!name) {
-      LOG_ERR("XFER", "OOM: delete name");
-      return false;
-    }
-    for (HalFile file = dir.openNextFile(); file; file = dir.openNextFile()) {
-      if (file.getName(name.get(), HalFile::kMaxNameBytes) == 0) {
-        LOG_ERR("XFER", "Unreadable name in %s", path);
-        return false;
-      }
-      if (file.isDirectory()) {
-        dirs.emplace_back(name.get());
-      } else {
-        files.emplace_back(name.get());
-      }
-    }
-  }
-  for (const auto& name : files) {
-    pumpNetwork();
-    const std::string full = joinPath(path, name.c_str());
-    if (!Storage.remove(full.c_str())) {
-      LOG_ERR("XFER", "Failed to remove %s", full.c_str());
-      return false;
-    }
-    BookCache::removeFor(full.c_str());
-  }
-  for (const auto& name : dirs) {
-    pumpNetwork();
-    const std::string full = joinPath(path, name.c_str());
-    if (!deleteDirContents(full.c_str()) || !Storage.rmdir(full.c_str())) {
-      LOG_ERR("XFER", "Failed to remove dir %s", full.c_str());
-      return false;
-    }
-  }
-  return true;
-}
+// while iterating it. Recurses up to kMaxDeleteDepth for nested folders.
+bool deleteDirContents(const char* path) { return deleteDirContentsImpl(path, 0); }
 
 }  // namespace xfer

@@ -33,8 +33,8 @@ class FileTransferServer {
   // One upload at a time. The page posts 1 MB slices (X-Upload-Offset /
   // X-Upload-Total) into dest + ".partial"; the last slice renames it into
   // place. A request without those headers is the whole file (offset 0).
-  // The raw parser hands us 1436-byte buffers. Those are coalesced into 4 KB
-  // SD writes. A longer SPI write on this single core stops lwIP from ACKing.
+  // Incoming socket chunks are coalesced into 4 KB aligned buffers before
+  // writing to SDMMC so writes stay fast without starving lwIP.
   struct UploadState {
     HalFile file;
     std::string destPath;
@@ -54,6 +54,7 @@ class FileTransferServer {
     uint64_t chunkOffset = 0;
     uint64_t chunkExpected = 0;
     uint64_t chunkGot = 0;
+    uint64_t resumeOffset = 0;
     uint64_t preallocatedSize = 0;
     // How long the last failed SD write in this slice took. A multi-second
     // write is a full-FAT search; a sub-second one is a stuck transfer.
@@ -63,6 +64,7 @@ class FileTransferServer {
     size_t writeBufferPos = 0;
   } upload;
 
+  bool isSameOrigin() const;
   void handleRoot() const;
   void handleStatus() const;
   void handleTime();
@@ -79,8 +81,8 @@ class FileTransferServer {
   void handleNotFound() const;
 
   bool installUploadHandler();
-  void handleUploadStart();
-  void handleUploadChunk(const uint8_t* data, size_t len);
+  bool handleUploadStart();
+  bool handleUploadChunk(const uint8_t* data, size_t len);
   void handleUploadEnd(uint64_t totalBytes);
   void handleUploadAbort();
   void handleUploadCancel();
@@ -89,9 +91,12 @@ class FileTransferServer {
   void writeUploadBytes(const uint8_t* data, size_t len);
   void flushWriteBuffer();
   void writeUploadMeta() const;
+  void finishFailedChunk();
+  void failFinalization(int code);
   // Position `upload.file` so this request's body is written at `offset`.
-  // False leaves statusCode set and the previous prefix untouched.
-  bool openPartial(const std::string& dest, uint64_t offset, uint64_t total, uint64_t chunkLen);
+  // False leaves statusCode set and the previous active upload untouched.
+  bool openPartial(const std::string& dest, uint64_t offset, uint64_t total, uint64_t chunkLen, bool hasTotalCrc,
+                   uint32_t expectTotalCrc);
   // Shrink the open partial to `offset` and leave the handle there.
   bool rewindPartial(uint64_t offset);
   // Sync, close, and read the partial back. An EPUB must contain its end

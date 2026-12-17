@@ -560,7 +560,7 @@ async function sendSlice(file, offset, didRestart) {
   postSlice(file, blob, offset, chunkCrc, 1, didRestart);
 }
 
-function retrySlice(file, blob, offset, chunkCrc, attempt, didRestart) {
+function retrySlice(file, blob, offset, chunkCrc, attempt, didRestart, reason) {
   activeUpload = null;
   if (uploadCanceled) return;
   if (attempt >= UPLOAD_TRIES) {
@@ -570,7 +570,7 @@ function retrySlice(file, blob, offset, chunkCrc, attempt, didRestart) {
   }
   const sub = document.querySelector("#dropZone .drop-sub");
   if (sub) sub.textContent = "retrying";
-  status("Connection dropped, retrying…");
+  status(reason || "Connection dropped, retrying…");
   retryTimer = setTimeout(() => {
     retryTimer = null;
     postSlice(file, blob, offset, chunkCrc, attempt + 1, didRestart);
@@ -612,14 +612,37 @@ function postSlice(file, blob, offset, chunkCrc, attempt, didRestart) {
         retrySlice(file, blob, offset, chunkCrc, attempt, didRestart);
         return;
       }
+      if (xhr.status === 422) {
+        let resume = offset;
+        try {
+          const data = JSON.parse(xhr.responseText);
+          if (data && typeof data.resume === "number" && data.resume >= 0 && data.resume < file.size) {
+            resume = data.resume;
+          }
+        } catch (_) {}
+        if (resume !== offset) {
+          status("Chunk checksum mismatch, syncing…");
+          retryTimer = setTimeout(() => { retryTimer = null; sendSlice(file, resume, didRestart); }, 400);
+          return;
+        }
+        retrySlice(file, blob, offset, chunkCrc, attempt, didRestart, "Chunk checksum mismatch, retrying…");
+        return;
+      }
       if (xhr.status === 409) {
-        if (didRestart || offset === 0) {
+        let resume = 0;
+        try {
+          const data = JSON.parse(xhr.responseText);
+          if (data && typeof data.resume === "number" && data.resume >= 0 && data.resume < file.size) {
+            resume = data.resume;
+          }
+        } catch (_) {}
+        if ((resume === 0 && (didRestart || offset === 0)) || (resume === offset && didRestart)) {
           resetUploadUi();
           status("Upload verification failed — please try again", "bad");
           return;
         }
-        status("Device requested restart, starting over…");
-        retryTimer = setTimeout(() => { retryTimer = null; sendSlice(file, 0, true); }, 400);
+        status(resume > 0 ? "Device requested resume, syncing…" : "Device requested restart, starting over…");
+        retryTimer = setTimeout(() => { retryTimer = null; sendSlice(file, resume, true); }, 400);
         return;
       }
       if (xhr.status >= 200 && xhr.status < 300) {
@@ -659,7 +682,7 @@ function postSlice(file, blob, offset, chunkCrc, attempt, didRestart) {
   xhr.send(blob);
 }
 
-function cancelUpload() {
+async function cancelUpload() {
   if (!uploadBusy()) return;
   uploadCanceled = true;
   const name = uploadName;
@@ -667,14 +690,17 @@ function cancelUpload() {
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
   if (activeUpload) activeUpload.abort();
   activeUpload = null;
-  if (name) {
-    fetch("/upload/cancel", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: "name=" + encodeURIComponent(name) + "&path=" + encodeURIComponent(dir)
-    }).catch(() => {});
-  }
   resetUploadUi();
+  status("Canceling upload…");
+  if (name) {
+    try {
+      await fetch("/upload/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "name=" + encodeURIComponent(name) + "&path=" + encodeURIComponent(dir)
+      });
+    } catch (_) {}
+  }
   status("Upload canceled");
   load();
 }
@@ -684,8 +710,12 @@ function mkdir() {
   if (!name) return;
   fetch("/mkdir", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: "name=" + encodeURIComponent(name) + "&path=" + encodeURIComponent(path) })
-    .then(() => load())
-    .catch(e => status("Error: " + e, "bad"));
+    .then(r => r.text().then(t => {
+      if (!r.ok) throw new Error(t || "mkdir failed");
+      status("Created " + name, "ok");
+      load();
+    }))
+    .catch(e => status("Error: " + e.message, "bad"));
 }
 
 function rename(fullPath, oldName) {
@@ -693,8 +723,12 @@ function rename(fullPath, oldName) {
   if (!name || name === oldName) return;
   fetch("/rename", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: "path=" + encodeURIComponent(fullPath) + "&name=" + encodeURIComponent(name) })
-    .then(() => load())
-    .catch(e => status("Error: " + e, "bad"));
+    .then(r => r.text().then(t => {
+      if (!r.ok) throw new Error(t || "rename failed");
+      status("Renamed to " + name, "ok");
+      load();
+    }))
+    .catch(e => status("Error: " + e.message, "bad"));
 }
 
 function move_(fullPath) {
@@ -702,8 +736,12 @@ function move_(fullPath) {
   if (!dest) return;
   fetch("/move", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: "path=" + encodeURIComponent(fullPath) + "&dest=" + encodeURIComponent(dest) })
-    .then(() => load())
-    .catch(e => status("Error: " + e, "bad"));
+    .then(r => r.text().then(t => {
+      if (!r.ok) throw new Error(t || "move failed");
+      status("Moved to " + dest, "ok");
+      load();
+    }))
+    .catch(e => status("Error: " + e.message, "bad"));
 }
 
 function del_(fullPath) {

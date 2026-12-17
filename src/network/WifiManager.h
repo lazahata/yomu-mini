@@ -1,5 +1,8 @@
 #pragma once
 
+#include <freertos/FreeRTOS.h>
+#include <freertos/portmacro.h>
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -28,7 +31,7 @@ class WifiManager {
   void disconnect();
 
   bool isActive() const { return started; }
-  bool isConnected() const { return connected; }
+  bool isConnected() const;
   std::string localIP() const;
   std::string ssid() const;
 
@@ -36,21 +39,24 @@ class WifiManager {
   bool ensureStarted();
   static void onEvent(void* arg, const char* base, int32_t id, void* data);
 
+  mutable portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
   unsigned long connectStartMs = 0;
   unsigned long connectTimeoutMs = kConnectTimeoutMs;
   bool started = false;
   bool initialized = false;
-  volatile bool scanRunning = false;
-  volatile bool scanDone = false;
-  volatile bool scanFailed = false;
-  volatile uint32_t scanStatus = 0;
-  volatile bool connecting = false;
-  volatile bool connected = false;
-  volatile bool connectFailed = false;
-  volatile bool autoReconnect = false;
-  volatile uint8_t connectRetries = 0;
-  volatile uint8_t lastDisconnectReason = 0;
-  volatile uint32_t ipAddr = 0;
+  bool scanRunning = false;
+  bool scanDone = false;
+  bool scanFailed = false;
+  uint32_t scanStatus = 0;
+  bool connecting = false;
+  bool connected = false;
+  bool connectFailed = false;
+  bool autoReconnect = false;
+  bool intentionalDisconnect = false;
+  uint8_t connectRetries = 0;
+  uint8_t lastDisconnectReason = 0;
+  uint32_t connectEpoch = 0;
+  uint32_t ipAddr = 0;
   std::string currentSsid;
 };
 

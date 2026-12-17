@@ -23,7 +23,8 @@ struct WifiCredentialV1 {
 void WifiCredentialStore::load() {
   WifiCredentialStore loaded{};
   HalFile f;
-  if (!Storage.openFileForRead("WIFI", kPath, f)) {
+  constexpr const char* kTmpPath = "/.yomu/wifi.bin.tmp";
+  if (!Storage.openFileForRead("WIFI", kPath, f) && !Storage.openFileForRead("WIFI", kTmpPath, f)) {
     LOG_INF("WIFI", "No saved networks");
     return;
   }
@@ -56,14 +57,34 @@ void WifiCredentialStore::load() {
 
 void WifiCredentialStore::save() const {
   Storage.ensureDirectoryExists("/.yomu");
+  constexpr const char* kTmpPath = "/.yomu/wifi.bin.tmp";
   HalFile f;
-  if (!Storage.openFileForWrite("WIFI", kPath, f)) {
-    LOG_ERR("WIFI", "Could not write %s", kPath);
+  if (!Storage.openFileForWrite("WIFI", kTmpPath, f)) {
+    LOG_ERR("WIFI", "Could not write %s", kTmpPath);
     return;
   }
   const size_t n = f.write(this, sizeof(*this));
   if (n != sizeof(*this)) {
     LOG_ERR("WIFI", "Short wifi write (%u of %u)", static_cast<unsigned>(n), static_cast<unsigned>(sizeof(*this)));
+    f = HalFile();
+    Storage.remove(kTmpPath);
+    return;
+  }
+  if (!f.sync()) {
+    LOG_ERR("WIFI", "Could not sync %s", kTmpPath);
+    f = HalFile();
+    Storage.remove(kTmpPath);
+    return;
+  }
+  f = HalFile();  // close before replace/rename
+  if (Storage.exists(kPath) && !Storage.remove(kPath)) {
+    LOG_ERR("WIFI", "Could not replace %s", kPath);
+    Storage.remove(kTmpPath);
+    return;
+  }
+  if (!Storage.rename(kTmpPath, kPath)) {
+    LOG_ERR("WIFI", "Could not rename %s to %s", kTmpPath, kPath);
+    Storage.remove(kTmpPath);
   }
 }
 

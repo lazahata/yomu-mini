@@ -12,6 +12,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 
 #include "app/BookCache.h"
 #include "app/ReadingFont.h"
@@ -26,6 +27,98 @@
 #define YOMU_VERSION "dev"
 #endif
 
+namespace {
+
+bool parseIntRange(const char* s, const int minVal, const int maxVal, int& out) {
+  if (!s || s[0] == '\0') {
+    return false;
+  }
+  const char* p = s;
+  bool neg = false;
+  if (*p == '-') {
+    if (minVal >= 0) {
+      return false;
+    }
+    neg = true;
+    ++p;
+  }
+  uint64_t mag = 0;
+  if (!xfer::parseU64(p, mag)) {
+    return false;
+  }
+  int64_t val = 0;
+  if (neg) {
+    if (mag > 2147483648ull) {
+      return false;
+    }
+    val = -static_cast<int64_t>(mag);
+  } else {
+    if (mag > 2147483647ull) {
+      return false;
+    }
+    val = static_cast<int64_t>(mag);
+  }
+  if (val < minVal || val > maxVal) {
+    return false;
+  }
+  out = static_cast<int>(val);
+  return true;
+}
+
+int daysInMonth(const int year, const int month) {
+  static constexpr uint8_t kDays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  if (month < 1 || month > 12) {
+    return 0;
+  }
+  if (month == 2) {
+    const bool leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    return leap ? 29 : 28;
+  }
+  return kDays[month - 1];
+}
+
+std::string stripDefaultHttpPort(const std::string& host) {
+  if (host.size() > 3 && host.compare(host.size() - 3, 3, ":80") == 0) {
+    return host.substr(0, host.size() - 3);
+  }
+  return host;
+}
+
+bool isValidHostAuthority(const std::string& auth) {
+  if (auth.empty()) {
+    return false;
+  }
+  for (const char c : auth) {
+    const unsigned char uc = static_cast<unsigned char>(c);
+    if (uc <= 0x20 || uc == 0x7F || c == '/' || c == '\\' || c == '@' || c == '?' || c == '#') {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string sanitizeDispositionName(const char* raw) {
+  std::string out;
+  if (!raw) {
+    return "download";
+  }
+  out.reserve(strlen(raw));
+  for (const char* p = raw; *p; ++p) {
+    const unsigned char uc = static_cast<unsigned char>(*p);
+    if (uc < 0x20 || uc == 0x7F || *p == '"' || *p == '\\') {
+      out.push_back('_');
+    } else {
+      out.push_back(*p);
+    }
+  }
+  if (out.empty()) {
+    return "download";
+  }
+  return out;
+}
+
+}  // namespace
+
 FileTransferServer::FileTransferServer() = default;
 FileTransferServer::~FileTransferServer() { stop(); }
 
@@ -36,9 +129,10 @@ bool FileTransferServer::begin() {
     return false;
   }
 
-  static const char* kCollectedHeaders[] = {"X-File-Path", "X-File-Name", "X-Upload-Offset", "X-Upload-Total",
-                                            "X-Chunk-Crc", "X-Upload-Crc"};
-  server->collectHeaders(kCollectedHeaders, 6);
+  static const char* kCollectedHeaders[] = {"Host",         "Origin",          "Sec-Fetch-Site",
+                                            "X-File-Path",  "X-File-Name",     "X-Upload-Offset",
+                                            "X-Upload-Total", "X-Chunk-Crc",   "X-Upload-Crc"};
+  server->collectHeaders(kCollectedHeaders, sizeof(kCollectedHeaders) / sizeof(kCollectedHeaders[0]));
 
   if (!installUploadHandler()) {
     return false;
@@ -67,7 +161,12 @@ bool FileTransferServer::begin() {
   }
   running = true;
 
+  // 4 KB persistent upload write-coalescing buffer; freed in stop().
   upload.writeBuffer = makeUniqueNoThrow<uint8_t[]>(UploadState::kWriteBufferSize);
+  if (!upload.writeBuffer) {
+    LOG_ERR("XFER", "OOM: upload write buffer (%u bytes), using unbuffered writes",
+            static_cast<unsigned>(UploadState::kWriteBufferSize));
+  }
   upload.writeBufferPos = 0;
 
   mdnsHostname = "x4c";
@@ -89,6 +188,7 @@ bool FileTransferServer::begin() {
 
 void FileTransferServer::stop() {
   resetUpload(true);
+  upload.writeBuffer.reset();
   sdlog::setDeferred(false);
   sdlog::flush();
   if (mdnsStarted) {
@@ -110,6 +210,33 @@ void FileTransferServer::handleClient() {
   }
 }
 
+bool FileTransferServer::isSameOrigin() const {
+  if (server->hasHeader("Sec-Fetch-Site")) {
+    const std::string sfs = server->header("Sec-Fetch-Site");
+    if (strcasecmp(sfs.c_str(), "cross-site") == 0) {
+      return false;
+    }
+  }
+  if (server->hasHeader("Origin")) {
+    const std::string origin = server->header("Origin");
+    if (origin.size() <= 7 || strncasecmp(origin.c_str(), "http://", 7) != 0) {
+      return false;
+    }
+    if (!server->hasHeader("Host")) {
+      return false;
+    }
+    const std::string originHost = stripDefaultHttpPort(origin.substr(7));
+    const std::string reqHost = stripDefaultHttpPort(server->header("Host"));
+    if (!isValidHostAuthority(originHost) || !isValidHostAuthority(reqHost)) {
+      return false;
+    }
+    if (strcasecmp(originHost.c_str(), reqHost.c_str()) != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void FileTransferServer::handleRoot() const {
   server->sendHeader("Content-Encoding", "gzip");
   server->sendHeader("Cache-Control", "no-store");
@@ -119,19 +246,30 @@ void FileTransferServer::handleRoot() const {
 void FileTransferServer::handleStatus() const {
   const std::string ip = wifiManager.localIP();
   const std::string ssid = wifiManager.ssid();
-  char json[320];
-  snprintf(json, sizeof(json),
-           "{\"version\":\"" YOMU_VERSION
-           "\",\"ip\":\"%s\",\"ssid\":\"%s\",\"freeHeap\":%lu,\"uptime\":%lu,\"utcOffsetQ\":%u,"
-           "\"tzManual\":%s,\"rtc\":%s}",
-           ip.c_str(), ssid.c_str(), static_cast<unsigned long>(esp_get_free_heap_size()),
-           static_cast<unsigned long>(millis() / 1000), settings.clockUtcOffsetQ,
+  std::string json;
+  json.reserve(320);
+  json += "{\"version\":\"";
+  xfer::appendJsonEscaped(json, YOMU_VERSION);
+  json += "\",\"ip\":\"";
+  xfer::appendJsonEscaped(json, ip.c_str());
+  json += "\",\"ssid\":\"";
+  xfer::appendJsonEscaped(json, ssid.c_str());
+  char tail[160];
+  snprintf(tail, sizeof(tail),
+           "\",\"freeHeap\":%lu,\"uptime\":%lu,\"utcOffsetQ\":%u,\"tzManual\":%s,\"rtc\":%s}",
+           static_cast<unsigned long>(esp_get_free_heap_size()), static_cast<unsigned long>(millis() / 1000),
+           static_cast<unsigned>(settings.clockUtcOffsetQ),
            settings.clockHasBeenSynced == Settings::kClockTzManual ? "true" : "false",
            halClock.isAvailable() ? "true" : "false");
-  server->send(200, "application/json", json);
+  json += tail;
+  server->send(200, "application/json", json.c_str());
 }
 
 void FileTransferServer::handleTime() {
+  if (!isSameOrigin()) {
+    server->send(403, "application/json", "{\"ok\":false,\"error\":\"Cross-origin request rejected\"}");
+    return;
+  }
   const bool hasTime = server->hasArg("h") || server->hasArg("m") || server->hasArg("s");
   const bool hasOffset = server->hasArg("offsetQ");
   if (!hasTime && !hasOffset) {
@@ -150,15 +288,23 @@ void FileTransferServer::handleTime() {
       server->send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid UTC time\"}");
       return;
     }
-    hour = atoi(server->arg("h").c_str());
-    minute = atoi(server->arg("m").c_str());
-    second = atoi(server->arg("s").c_str());
-    if (server->hasArg("y")) year = atoi(server->arg("y").c_str());
-    if (server->hasArg("mo")) month = atoi(server->arg("mo").c_str());
-    if (server->hasArg("d")) day = atoi(server->arg("d").c_str());
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 || month < 1 || month > 12 ||
-        day < 1 || day > 31) {
+    if (!parseIntRange(server->arg("h").c_str(), 0, 23, hour) ||
+        !parseIntRange(server->arg("m").c_str(), 0, 59, minute) ||
+        !parseIntRange(server->arg("s").c_str(), 0, 59, second)) {
       server->send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid UTC time\"}");
+      return;
+    }
+    if (server->hasArg("y") && !parseIntRange(server->arg("y").c_str(), 2020, 2099, year)) {
+      server->send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid year\"}");
+      return;
+    }
+    if (server->hasArg("mo") && !parseIntRange(server->arg("mo").c_str(), 1, 12, month)) {
+      server->send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid month\"}");
+      return;
+    }
+    const int maxDay = daysInMonth(year, month);
+    if (server->hasArg("d") && !parseIntRange(server->arg("d").c_str(), 1, maxDay, day)) {
+      server->send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid day\"}");
       return;
     }
   }
@@ -166,8 +312,8 @@ void FileTransferServer::handleTime() {
   uint8_t newOffsetQ = settings.clockUtcOffsetQ;
   uint8_t newTzMode = settings.clockHasBeenSynced;
   if (hasOffset) {
-    const int q = atoi(server->arg("offsetQ").c_str());
-    if (q < 0 || q > Settings::kUtcOffsetMax) {
+    int q = 0;
+    if (!parseIntRange(server->arg("offsetQ").c_str(), 0, Settings::kUtcOffsetMax, q)) {
       server->send(400, "application/json", "{\"ok\":false,\"error\":\"offsetQ must be 0-104\"}");
       return;
     }
@@ -207,12 +353,16 @@ void FileTransferServer::handleTime() {
 }
 
 void FileTransferServer::handleTimezone() {
+  if (!isSameOrigin()) {
+    server->send(403, "text/plain", "Forbidden");
+    return;
+  }
   if (!server->hasArg("offsetQ")) {
     server->send(400, "text/plain", "Missing offsetQ");
     return;
   }
-  const int q = atoi(server->arg("offsetQ").c_str());
-  if (q < 0 || q > Settings::kUtcOffsetMax) {
+  int q = 0;
+  if (!parseIntRange(server->arg("offsetQ").c_str(), 0, Settings::kUtcOffsetMax, q)) {
     server->send(400, "text/plain", "offsetQ must be 0–104 (UTC−12 to UTC+14, 15 min steps)");
     return;
   }
@@ -224,9 +374,14 @@ void FileTransferServer::handleTimezone() {
 }
 
 void FileTransferServer::handleFileList() const {
-  std::string path = server->hasArg("path") ? server->arg("path").c_str() : "/";
-  if (path.empty()) {
-    path = "/";
+  std::string rawPath = server->hasArg("path") ? server->arg("path") : "/";
+  if (rawPath.empty()) {
+    rawPath = "/";
+  }
+  std::string path;
+  if (!xfer::normalizeUserPath(rawPath, path, /*allowRoot=*/true) || xfer::isProtectedPath(path.c_str())) {
+    server->send(xfer::isProtectedPath(rawPath.c_str()) ? 403 : 400, "application/json", "[]");
+    return;
   }
 
   HalFile dir = Storage.open(path.c_str());
@@ -241,6 +396,7 @@ void FileTransferServer::handleFileList() const {
   bool first = true;
   size_t listed = 0;
   char name[HalFile::kMaxNameBytes];
+  char sizeBuf[24];
   for (HalFile file = dir.openNextFile(); file; file = dir.openNextFile()) {
     if (listed >= xfer::kMaxListEntries) {
       break;
@@ -257,12 +413,14 @@ void FileTransferServer::handleFileList() const {
     }
     first = false;
     ++listed;
+    const bool isDir = file.isDirectory();
+    snprintf(sizeBuf, sizeof(sizeBuf), "%llu", static_cast<unsigned long long>(isDir ? 0ull : file.fileSize64()));
     json += "{\"name\":\"";
     xfer::appendJsonEscaped(json, name);
     json += "\",\"size\":";
-    json += std::to_string(file.isDirectory() ? 0 : file.fileSize());
+    json += sizeBuf;
     json += ",\"isDirectory\":";
-    json += file.isDirectory() ? "true" : "false";
+    json += isDir ? "true" : "false";
     json += "}";
   }
   json.push_back(']');
@@ -274,9 +432,11 @@ void FileTransferServer::handleDownload() const {
     server->send(400, "text/plain", "Missing path");
     return;
   }
-  const std::string path = server->arg("path").c_str();
-  if (xfer::isProtectedPath(path.c_str())) {
-    server->send(403, "text/plain", "Protected file");
+  const std::string rawPath = server->arg("path");
+  std::string path;
+  if (!xfer::normalizeUserPath(rawPath, path, /*allowRoot=*/false) || xfer::isProtectedPath(path.c_str())) {
+    server->send(xfer::isProtectedPath(rawPath.c_str()) ? 403 : 400, "text/plain",
+                 xfer::isProtectedPath(rawPath.c_str()) ? "Protected file" : "Bad path");
     return;
   }
 
@@ -285,23 +445,34 @@ void FileTransferServer::handleDownload() const {
     server->send(404, "text/plain", "File not found");
     return;
   }
+  if (file.isDirectory()) {
+    server->send(400, "text/plain", "Cannot download directory");
+    return;
+  }
+
+  // 16 KB (or 4 KB fallback) transient download buffer; too large for stack.
+  size_t chunkSize = 16384;
+  auto buffer = makeUniqueNoThrow<uint8_t[]>(chunkSize);
+  if (!buffer) {
+    chunkSize = 4096;
+    buffer = makeUniqueNoThrow<uint8_t[]>(chunkSize);
+  }
+  if (!buffer) {
+    LOG_ERR("XFER", "OOM: download buffer (%u bytes)", static_cast<unsigned>(chunkSize));
+    server->send(500, "text/plain", "Out of memory");
+    return;
+  }
 
   std::string header = "attachment; filename=\"";
-  header += xfer::basenameOf(path.c_str());
+  header += sanitizeDispositionName(xfer::basenameOf(path.c_str()));
   header += '"';
   server->sendHeader("Content-Disposition", header.c_str());
   if (!server->beginStream(200, "application/octet-stream", file.fileSize64())) {
     return;
   }
 
-  constexpr size_t kChunkSize = 16384;
-  auto buffer = makeUniqueNoThrow<uint8_t[]>(kChunkSize);
-  if (!buffer) {
-    LOG_ERR("XFER", "OOM: download buffer");
-    return;
-  }
   int n;
-  while ((n = file.read(buffer.get(), kChunkSize)) > 0) {
+  while ((n = file.read(buffer.get(), chunkSize)) > 0) {
     if (!server->writeRaw(buffer.get(), static_cast<size_t>(n))) {
       break;
     }
@@ -310,13 +481,34 @@ void FileTransferServer::handleDownload() const {
 }
 
 void FileTransferServer::handleMkdir() const {
+  if (!isSameOrigin()) {
+    server->send(403, "text/plain", "Forbidden");
+    return;
+  }
   if (!server->hasArg("name")) {
     server->send(400, "text/plain", "Missing name");
     return;
   }
-  const std::string parent = server->hasArg("path") ? server->arg("path").c_str() : "/";
-  const std::string name = server->arg("name").c_str();
-  const std::string full = xfer::joinPath(parent.c_str(), name.c_str());
+  std::string rawParent = server->hasArg("path") ? server->arg("path") : "/";
+  if (rawParent.empty()) {
+    rawParent = "/";
+  }
+  const std::string name = server->arg("name");
+  std::string parent;
+  if (!xfer::normalizeUserPath(rawParent, parent, /*allowRoot=*/true) || xfer::isProtectedPath(parent.c_str())) {
+    server->send(xfer::isProtectedPath(rawParent.c_str()) ? 403 : 400, "text/plain", "Bad path");
+    return;
+  }
+  if (!xfer::isValidSegment(name.data(), name.size())) {
+    server->send(xfer::isProtectedPath(name.c_str()) ? 403 : 400, "text/plain", "Invalid folder name");
+    return;
+  }
+  std::string full;
+  if (!xfer::normalizeUserPath(xfer::joinPath(parent.c_str(), name.c_str()), full, /*allowRoot=*/false) ||
+      xfer::isProtectedPath(full.c_str())) {
+    server->send(400, "text/plain", "Bad path");
+    return;
+  }
   if (Storage.mkdir(full.c_str())) {
     server->send(200, "text/plain", "OK");
   } else {
@@ -325,18 +517,33 @@ void FileTransferServer::handleMkdir() const {
 }
 
 void FileTransferServer::handleRename() const {
+  if (!isSameOrigin()) {
+    server->send(403, "text/plain", "Forbidden");
+    return;
+  }
   if (!server->hasArg("path") || !server->hasArg("name")) {
     server->send(400, "text/plain", "Missing path or name");
     return;
   }
-  const std::string oldPath = server->arg("path").c_str();
-  const std::string newName = server->arg("name").c_str();
-  if (xfer::isProtectedPath(oldPath.c_str())) {
-    server->send(403, "text/plain", "Protected file");
+  const std::string rawOldPath = server->arg("path");
+  const std::string newName = server->arg("name");
+  std::string oldPath;
+  if (!xfer::normalizeUserPath(rawOldPath, oldPath, /*allowRoot=*/false) || xfer::isProtectedPath(oldPath.c_str())) {
+    server->send(xfer::isProtectedPath(rawOldPath.c_str()) ? 403 : 400, "text/plain",
+                 xfer::isProtectedPath(rawOldPath.c_str()) ? "Protected file" : "Bad path");
+    return;
+  }
+  if (!xfer::isValidSegment(newName.data(), newName.size())) {
+    server->send(xfer::isProtectedPath(newName.c_str()) ? 403 : 400, "text/plain", "Invalid name");
     return;
   }
   const std::string dir = xfer::dirnameOf(oldPath.c_str());
-  const std::string newPath = xfer::joinPath(dir.c_str(), newName.c_str());
+  std::string newPath;
+  if (!xfer::normalizeUserPath(xfer::joinPath(dir.c_str(), newName.c_str()), newPath, /*allowRoot=*/false) ||
+      xfer::isProtectedPath(newPath.c_str())) {
+    server->send(400, "text/plain", "Bad destination");
+    return;
+  }
   if (Storage.rename(oldPath.c_str(), newPath.c_str())) {
     BookCache::removeFor(oldPath.c_str());
     server->send(200, "text/plain", "OK");
@@ -346,17 +553,46 @@ void FileTransferServer::handleRename() const {
 }
 
 void FileTransferServer::handleMove() const {
+  if (!isSameOrigin()) {
+    server->send(403, "text/plain", "Forbidden");
+    return;
+  }
   if (!server->hasArg("path") || !server->hasArg("dest")) {
     server->send(400, "text/plain", "Missing path or dest");
     return;
   }
-  const std::string oldPath = server->arg("path").c_str();
-  const std::string dest = server->arg("dest").c_str();
-  if (xfer::isProtectedPath(oldPath.c_str())) {
-    server->send(403, "text/plain", "Protected file");
+  const std::string rawOldPath = server->arg("path");
+  const std::string rawDest = server->arg("dest");
+  std::string oldPath;
+  if (!xfer::normalizeUserPath(rawOldPath, oldPath, /*allowRoot=*/false) || xfer::isProtectedPath(oldPath.c_str())) {
+    server->send(xfer::isProtectedPath(rawOldPath.c_str()) ? 403 : 400, "text/plain",
+                 xfer::isProtectedPath(rawOldPath.c_str()) ? "Protected file" : "Bad path");
     return;
   }
-  const std::string newPath = xfer::joinPath(dest.c_str(), xfer::basenameOf(oldPath.c_str()));
+  std::string dest;
+  if (!xfer::normalizeUserPath(rawDest, dest, /*allowRoot=*/true) || xfer::isProtectedPath(dest.c_str())) {
+    server->send(xfer::isProtectedPath(rawDest.c_str()) ? 403 : 400, "text/plain", "Invalid destination");
+    return;
+  }
+  if (dest == oldPath ||
+      (dest.size() > oldPath.size() && dest.compare(0, oldPath.size(), oldPath) == 0 && dest[oldPath.size()] == '/')) {
+    server->send(400, "text/plain", "Cannot move into itself");
+    return;
+  }
+  {
+    HalFile destDir = Storage.open(dest.c_str());
+    if (!destDir || !destDir.isDirectory()) {
+      server->send(400, "text/plain", "Destination folder not found");
+      return;
+    }
+  }
+  std::string newPath;
+  if (!xfer::normalizeUserPath(xfer::joinPath(dest.c_str(), xfer::basenameOf(oldPath.c_str())), newPath,
+                               /*allowRoot=*/false) ||
+      xfer::isProtectedPath(newPath.c_str())) {
+    server->send(400, "text/plain", "Invalid destination");
+    return;
+  }
   if (Storage.rename(oldPath.c_str(), newPath.c_str())) {
     BookCache::removeFor(oldPath.c_str());
     server->send(200, "text/plain", "OK");
@@ -366,17 +602,23 @@ void FileTransferServer::handleMove() const {
 }
 
 void FileTransferServer::handleDelete() const {
+  if (!isSameOrigin()) {
+    server->send(403, "text/plain", "Forbidden");
+    return;
+  }
   if (!server->hasArg("path")) {
     server->send(400, "text/plain", "Missing path");
     return;
   }
-  const std::string path = server->arg("path").c_str();
-  if (path.empty() || path == "/") {
+  const std::string rawPath = server->arg("path");
+  if (rawPath == "/") {
     server->send(403, "text/plain", "Cannot delete root");
     return;
   }
-  if (xfer::isProtectedPath(path.c_str())) {
-    server->send(403, "text/plain", "Protected file");
+  std::string path;
+  if (!xfer::normalizeUserPath(rawPath, path, /*allowRoot=*/false) || xfer::isProtectedPath(path.c_str())) {
+    server->send(xfer::isProtectedPath(rawPath.c_str()) ? 403 : 400, "text/plain",
+                 xfer::isProtectedPath(rawPath.c_str()) ? "Protected file" : "Bad path");
     return;
   }
   HalFile file = Storage.open(path.c_str());
@@ -407,6 +649,7 @@ void FileTransferServer::handleFonts() const {
   bool first = true;
   if (dir && dir.isDirectory()) {
     char name[HalFile::kMaxNameBytes];
+    char sizeBuf[24];
     size_t listed = 0;
     for (HalFile file = dir.openNextFile(); file; file = dir.openNextFile()) {
       if (listed >= 32) {
@@ -420,10 +663,11 @@ void FileTransferServer::handleFonts() const {
       }
       first = false;
       ++listed;
+      snprintf(sizeBuf, sizeof(sizeBuf), "%llu", static_cast<unsigned long long>(file.fileSize64()));
       json += "{\"name\":\"";
       xfer::appendJsonEscaped(json, name);
       json += "\",\"size\":";
-      json += std::to_string(file.fileSize());
+      json += sizeBuf;
       json += ",\"active\":";
       json += (settings.fontFile[0] && strcmp(name, settings.fontFile) == 0) ? "true" : "false";
       json += "}";
@@ -434,11 +678,20 @@ void FileTransferServer::handleFonts() const {
 }
 
 void FileTransferServer::handleFontSelect() {
+  if (!isSameOrigin()) {
+    server->send(403, "text/plain", "Forbidden");
+    return;
+  }
   if (!server->hasArg("name")) {
     server->send(400, "text/plain", "Missing name");
     return;
   }
-  if (!ReadingFont::setActive(server->arg("name").c_str())) {
+  const std::string rawName = server->arg("name");
+  if (!xfer::isValidSegment(rawName.data(), rawName.size())) {
+    server->send(400, "text/plain", "Bad name");
+    return;
+  }
+  if (!ReadingFont::setActive(rawName.c_str())) {
     server->send(404, "text/plain", "Font not found");
     return;
   }
@@ -446,12 +699,18 @@ void FileTransferServer::handleFontSelect() {
 }
 
 void FileTransferServer::handleFontDelete() {
+  if (!isSameOrigin()) {
+    server->send(403, "text/plain", "Forbidden");
+    return;
+  }
   if (!server->hasArg("name")) {
     server->send(400, "text/plain", "Missing name");
     return;
   }
+  const std::string rawName = server->arg("name");
   char fileName[ReadingFont::kMaxFileName + 1];
-  if (!ReadingFont::copyFilename(fileName, sizeof(fileName), server->arg("name").c_str())) {
+  if (!xfer::isValidSegment(rawName.data(), rawName.size()) ||
+      !ReadingFont::copyFilename(fileName, sizeof(fileName), rawName.c_str())) {
     server->send(400, "text/plain", "Bad name");
     return;
   }
@@ -467,6 +726,7 @@ void FileTransferServer::handleFontDelete() {
   }
   if (strcmp(settings.fontFile, fileName) == 0) {
     settings.fontFile[0] = '\0';
+    settings.fontFaceIndex = 0;
     settings.save();
   }
   LOG_INF("XFER", "Deleted font %s", fileName);

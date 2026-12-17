@@ -14,8 +14,8 @@ enum class HttpMethod : uint8_t { Get, Post, Other };
 class HttpServer {
  public:
   struct RawHandler {
-    std::function<void()> onStart;
-    std::function<void(const uint8_t*, size_t)> onWrite;
+    std::function<bool()> onStart;
+    std::function<bool(const uint8_t*, size_t)> onWrite;
     std::function<void(uint64_t)> onEnd;
     std::function<void()> onAbort;
     std::function<void()> onRespond;
@@ -43,8 +43,10 @@ class HttpServer {
   std::string header(const char* name) const;
   int64_t contentLength() const { return reqContentLength; }
 
-  static std::string urlDecode(const char* data, size_t len);
-  static std::string urlDecode(const std::string& s) { return urlDecode(s.data(), s.size()); }
+  static bool urlDecode(const char* data, size_t len, std::string& out, bool decodePlus = true);
+  static bool urlDecode(const std::string& s, std::string& out, bool decodePlus = true) {
+    return urlDecode(s.data(), s.size(), out, decodePlus);
+  }
 
   // Response building.
   void sendHeader(const char* name, const char* value);
@@ -76,6 +78,7 @@ class HttpServer {
   int listenFd = -1;
   int activeFd = -1;
   int64_t reqContentLength = -1;
+  bool responseSent = false;
 
   std::vector<Route> routes;
   std::vector<RawRoute> rawRoutes;
@@ -88,7 +91,8 @@ class HttpServer {
 
   void resetRequestState();
   bool isCollectedHeader(const char* name, size_t nameLen) const;
-  void parseQueryParams(const char* data, size_t len);
+  bool parseQueryParams(const char* data, size_t len);
   bool sendStatusAndHeaders(int status, const char* contentType, const char* lengthLine);
-  void handleRawRequest(const RawRoute& route, const uint8_t* preview, size_t previewLen);
+  void handleRawRequest(const RawRoute& route, const uint8_t* preview, size_t previewLen, bool expectContinue,
+                        unsigned long reqStartMs);
 };

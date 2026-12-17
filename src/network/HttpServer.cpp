@@ -7,8 +7,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <strings.h>
 
@@ -20,6 +20,8 @@ constexpr size_t kMaxHeaderBytes = 1536;
 constexpr size_t kMaxFormBodyBytes = 2048;
 constexpr size_t kStreamBufSize = 4096;
 constexpr size_t kStreamFallbackBufSize = 1024;
+constexpr size_t kMaxReqArgs = 32;
+constexpr size_t kMaxReqHeaders = 32;
 
 const char* statusReason(const int status) {
   switch (status) {
@@ -31,6 +33,8 @@ const char* statusReason(const int status) {
       return "Forbidden";
     case 404:
       return "Not Found";
+    case 408:
+      return "Request Timeout";
     case 409:
       return "Conflict";
     case 413:
@@ -41,6 +45,8 @@ const char* statusReason(const int status) {
       return "Request Header Fields Too Large";
     case 500:
       return "Internal Server Error";
+    case 501:
+      return "Not Implemented";
     case 503:
       return "Service Unavailable";
     case 507:
@@ -74,19 +80,37 @@ const char* findHeaderEnd(const char* buf, const size_t len) {
   return nullptr;
 }
 
+const char* findCrlf(const char* begin, const char* end) {
+  for (const char* p = begin; p + 1 < end; ++p) {
+    if (p[0] == '\r' && p[1] == '\n') {
+      return p;
+    }
+  }
+  return nullptr;
+}
+
 }  // namespace
 
-std::string HttpServer::urlDecode(const char* data, const size_t len) {
-  std::string out;
+bool HttpServer::urlDecode(const char* data, const size_t len, std::string& out, const bool decodePlus) {
+  out.clear();
   out.reserve(len);
   for (size_t i = 0; i < len; ++i) {
-    if (data[i] == '+') {
+    if (data[i] == '\0') {
+      out.clear();
+      return false;
+    }
+    if (decodePlus && data[i] == '+') {
       out.push_back(' ');
     } else if (data[i] == '%' && i + 2 < len) {
       const int hi = hexVal(data[i + 1]);
       const int lo = hexVal(data[i + 2]);
       if (hi >= 0 && lo >= 0) {
-        out.push_back(static_cast<char>((hi << 4) | lo));
+        const uint8_t byte = static_cast<uint8_t>((hi << 4) | lo);
+        if (byte == 0) {
+          out.clear();
+          return false;
+        }
+        out.push_back(static_cast<char>(byte));
         i += 2;
       } else {
         out.push_back(data[i]);
@@ -95,10 +119,16 @@ std::string HttpServer::urlDecode(const char* data, const size_t len) {
       out.push_back(data[i]);
     }
   }
-  return out;
+  return true;
 }
 
-HttpServer::HttpServer(const uint16_t port) : port(port) {}
+HttpServer::HttpServer(const uint16_t port) : port(port) {
+  routes.reserve(16);
+  rawRoutes.reserve(2);
+  reqArgs.reserve(8);
+  reqHeaders.reserve(10);
+  respHeaders.reserve(4);
+}
 
 HttpServer::~HttpServer() { stop(); }
 
@@ -170,6 +200,7 @@ void HttpServer::stop() {
 
 void HttpServer::resetRequestState() {
   reqContentLength = -1;
+  responseSent = false;
   reqArgs.clear();
   reqHeaders.clear();
   respHeaders.clear();
@@ -184,27 +215,38 @@ bool HttpServer::isCollectedHeader(const char* name, const size_t nameLen) const
   return false;
 }
 
-void HttpServer::parseQueryParams(const char* data, const size_t len) {
+bool HttpServer::parseQueryParams(const char* data, const size_t len) {
   size_t pos = 0;
   while (pos < len) {
     const char* amp = static_cast<const char*>(memchr(data + pos, '&', len - pos));
     const size_t partLen = amp ? static_cast<size_t>(amp - (data + pos)) : (len - pos);
     if (partLen > 0) {
+      if (reqArgs.size() >= kMaxReqArgs) {
+        return false;
+      }
       const char* part = data + pos;
       const char* eq = static_cast<const char*>(memchr(part, '=', partLen));
+      std::string key;
+      std::string val;
       if (eq) {
         const size_t kLen = static_cast<size_t>(eq - part);
         const size_t vLen = partLen - kLen - 1;
-        reqArgs.push_back({urlDecode(part, kLen), urlDecode(eq + 1, vLen)});
+        if (!urlDecode(part, kLen, key, true) || !urlDecode(eq + 1, vLen, val, true)) {
+          return false;
+        }
       } else {
-        reqArgs.push_back({urlDecode(part, partLen), ""});
+        if (!urlDecode(part, partLen, key, true)) {
+          return false;
+        }
       }
+      reqArgs.push_back({std::move(key), std::move(val)});
     }
     if (!amp) {
       break;
     }
     pos += partLen + 1;
   }
+  return true;
 }
 
 bool HttpServer::hasArg(const char* name) const {
@@ -246,6 +288,7 @@ void HttpServer::sendHeader(const char* name, const char* value) {
 
 bool HttpServer::sendStatusAndHeaders(const int status, const char* contentType, const char* lengthLine) {
   if (activeFd < 0) return false;
+  responseSent = true;
   std::string head;
   head.reserve(256);
   char statusLine[64];
@@ -298,9 +341,20 @@ bool HttpServer::writeRaw(const uint8_t* data, const size_t len) {
   return xfer::writeAll(activeFd, data, len);
 }
 
-void HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview, const size_t previewLen) {
+void HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview, const size_t previewLen,
+                                  const bool expectContinue, const unsigned long reqStartMs) {
   if (route.handler.onStart) {
-    route.handler.onStart();
+    if (!route.handler.onStart() || responseSent) {
+      if (!responseSent && route.handler.onRespond) {
+        route.handler.onRespond();
+      }
+      return;
+    }
+  }
+
+  if (expectContinue && !responseSent) {
+    static constexpr char kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
+    (void)xfer::writeAll(activeFd, reinterpret_cast<const uint8_t*>(kContinue), sizeof(kContinue) - 1);
   }
 
   uint64_t totalReceived = 0;
@@ -308,7 +362,12 @@ void HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview,
   if (remaining > 0 && previewLen > 0) {
     const size_t take = remaining < previewLen ? static_cast<size_t>(remaining) : previewLen;
     if (route.handler.onWrite) {
-      route.handler.onWrite(preview, take);
+      if (!route.handler.onWrite(preview, take) || responseSent) {
+        if (!responseSent && route.handler.onRespond) {
+          route.handler.onRespond();
+        }
+        return;
+      }
     }
     remaining -= take;
     totalReceived += take;
@@ -323,7 +382,7 @@ void HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview,
       buf = makeUniqueNoThrow<uint8_t[]>(bufCap);
     }
     if (!buf) {
-      LOG_ERR("HTTP", "OOM: raw stream buffer");
+      LOG_ERR("HTTP", "OOM: raw stream buffer (%u bytes)", static_cast<unsigned>(bufCap));
       if (route.handler.onAbort) {
         route.handler.onAbort();
       }
@@ -332,20 +391,28 @@ void HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview,
     }
 
     while (remaining > 0) {
-      xfer::pumpNetwork();
-      const size_t want = remaining < bufCap ? static_cast<size_t>(remaining) : bufCap;
-      const int n = recv(activeFd, buf.get(), want, 0);
-      if (n <= 0) {
-        if (n < 0 && errno == EINTR) {
-          continue;
+      if (millis() - reqStartMs >= xfer::kUploadSliceDeadlineMs) {
+        if (route.handler.onAbort) {
+          route.handler.onAbort();
         }
+        return;
+      }
+      const size_t want = remaining < bufCap ? static_cast<size_t>(remaining) : bufCap;
+      const int n = xfer::recvSlice(activeFd, buf.get(), want, xfer::kUploadSocketTimeoutMs, reqStartMs,
+                                    xfer::kUploadSliceDeadlineMs);
+      if (n <= 0) {
         if (route.handler.onAbort) {
           route.handler.onAbort();
         }
         return;
       }
       if (route.handler.onWrite) {
-        route.handler.onWrite(buf.get(), static_cast<size_t>(n));
+        if (!route.handler.onWrite(buf.get(), static_cast<size_t>(n)) || responseSent) {
+          if (!responseSent && route.handler.onRespond) {
+            route.handler.onRespond();
+          }
+          return;
+        }
       }
       remaining -= static_cast<uint64_t>(n);
       totalReceived += static_cast<uint64_t>(n);
@@ -355,7 +422,7 @@ void HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview,
   if (route.handler.onEnd) {
     route.handler.onEnd(totalReceived);
   }
-  if (route.handler.onRespond) {
+  if (!responseSent && route.handler.onRespond) {
     route.handler.onRespond();
   }
 }
@@ -370,26 +437,38 @@ void HttpServer::handleClient() {
     return;
   }
 
+  struct ActiveSocketGuard {
+    int& activeFdRef;
+    int sockFd;
+    ~ActiveSocketGuard() {
+      if (sockFd >= 0) {
+        close(sockFd);
+      }
+      activeFdRef = -1;
+    }
+  } guard{activeFd, fd};
+
   const int one = 1;
   (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-  const timeval tv{static_cast<time_t>(xfer::kUploadSocketTimeoutMs / 1000),
-                   static_cast<suseconds_t>((xfer::kUploadSocketTimeoutMs % 1000) * 1000)};
+  const timeval tv{static_cast<time_t>(xfer::kSocketSliceTimeoutMs / 1000),
+                   static_cast<suseconds_t>((xfer::kSocketSliceTimeoutMs % 1000) * 1000)};
   (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
   activeFd = fd;
   resetRequestState();
+  const unsigned long reqStartMs = millis();
 
   char hdrBuf[kMaxHeaderBytes];
   size_t totalRead = 0;
   const char* hdrEnd = nullptr;
   while (totalRead < sizeof(hdrBuf)) {
-    xfer::pumpNetwork();
-    const int n = recv(fd, hdrBuf + totalRead, sizeof(hdrBuf) - totalRead, 0);
+    if (millis() - reqStartMs >= xfer::kRequestHeaderDeadlineMs) {
+      break;
+    }
+    const int n = xfer::recvSlice(fd, hdrBuf + totalRead, sizeof(hdrBuf) - totalRead, xfer::kUploadSocketTimeoutMs,
+                                  reqStartMs, xfer::kRequestHeaderDeadlineMs);
     if (n <= 0) {
-      if (n < 0 && errno == EINTR) {
-        continue;
-      }
       break;
     }
     totalRead += static_cast<size_t>(n);
@@ -403,29 +482,30 @@ void HttpServer::handleClient() {
     if (totalRead >= sizeof(hdrBuf)) {
       send(431, "text/plain", "Headers too large");
     }
-    close(fd);
-    activeFd = -1;
     return;
   }
 
   const size_t headerBlockLen = static_cast<size_t>(hdrEnd - hdrBuf);
+  if (memchr(hdrBuf, '\0', headerBlockLen) != nullptr) {
+    send(400, "text/plain", "Bad request");
+    return;
+  }
   const size_t bodyOffset = headerBlockLen + 4;
   const uint8_t* preview = reinterpret_cast<const uint8_t*>(hdrBuf + bodyOffset);
   const size_t previewLen = totalRead - bodyOffset;
 
-  const char* firstCrlf = static_cast<const char*>(memchr(hdrBuf, '\r', headerBlockLen));
-  if (!firstCrlf || firstCrlf + 1 >= hdrEnd || firstCrlf[1] != '\n') {
+  const char* firstCrlf = findCrlf(hdrBuf, hdrEnd);
+  const char* reqLineEnd = firstCrlf ? firstCrlf : hdrEnd;
+  const char* headersStart = firstCrlf ? firstCrlf + 2 : hdrEnd;
+  const size_t reqLineLen = static_cast<size_t>(reqLineEnd - hdrBuf);
+  if (reqLineLen == 0 || memchr(hdrBuf, '\r', reqLineLen) || memchr(hdrBuf, '\n', reqLineLen)) {
     send(400, "text/plain", "Bad request");
-    close(fd);
-    activeFd = -1;
     return;
   }
-  const size_t reqLineLen = static_cast<size_t>(firstCrlf - hdrBuf);
+
   const char* sp1 = static_cast<const char*>(memchr(hdrBuf, ' ', reqLineLen));
   if (!sp1) {
     send(400, "text/plain", "Bad request");
-    close(fd);
-    activeFd = -1;
     return;
   }
   const size_t methodLen = static_cast<size_t>(sp1 - hdrBuf);
@@ -441,8 +521,6 @@ void HttpServer::handleClient() {
   const char* sp2 = static_cast<const char*>(memchr(targetStart, ' ', afterMethod));
   if (!sp2 || sp2 == targetStart) {
     send(400, "text/plain", "Bad request");
-    close(fd);
-    activeFd = -1;
     return;
   }
   const size_t targetLen = static_cast<size_t>(sp2 - targetStart);
@@ -458,82 +536,115 @@ void HttpServer::handleClient() {
     uri.assign(targetStart, targetLen);
   }
 
+  bool hasContentLength = false;
   bool isFormUrlEncoded = false;
   bool expectContinue = false;
-  const char* line = firstCrlf + 2;
+  const char* line = headersStart;
   while (line < hdrEnd) {
-    const char* cr = static_cast<const char*>(memchr(line, '\r', static_cast<size_t>(hdrEnd - line)));
-    const char* lineEnd = cr ? cr : hdrEnd;
+    const char* crlf = findCrlf(line, hdrEnd);
+    const char* lineEnd = crlf ? crlf : hdrEnd;
     const size_t lineLen = static_cast<size_t>(lineEnd - line);
+    if (memchr(line, '\r', lineLen) || memchr(line, '\n', lineLen)) {
+      send(400, "text/plain", "Bad request");
+      return;
+    }
     const char* colon = static_cast<const char*>(memchr(line, ':', lineLen));
-    if (colon) {
-      const char* name = line;
-      const size_t nameLen = static_cast<size_t>(colon - line);
-      const char* val = colon + 1;
-      while (val < lineEnd && (*val == ' ' || *val == '\t')) {
-        ++val;
-      }
-      const char* valEnd = lineEnd;
-      while (valEnd > val && (valEnd[-1] == ' ' || valEnd[-1] == '\t')) {
-        --valEnd;
-      }
-      const size_t valLen = static_cast<size_t>(valEnd - val);
+    if (!colon || colon == line) {
+      send(400, "text/plain", "Bad request");
+      return;
+    }
+    const char* name = line;
+    const size_t nameLen = static_cast<size_t>(colon - line);
+    const char* val = colon + 1;
+    while (val < lineEnd && (*val == ' ' || *val == '\t')) {
+      ++val;
+    }
+    const char* valEnd = lineEnd;
+    while (valEnd > val && (valEnd[-1] == ' ' || valEnd[-1] == '\t')) {
+      --valEnd;
+    }
+    const size_t valLen = static_cast<size_t>(valEnd - val);
 
-      if (iequals(name, nameLen, "Content-Length")) {
-        char numBuf[24];
-        if (valLen > 0 && valLen < sizeof(numBuf)) {
-          memcpy(numBuf, val, valLen);
-          numBuf[valLen] = '\0';
-          char* endPtr = nullptr;
-          const long long parsed = strtoll(numBuf, &endPtr, 10);
-          if (endPtr && *endPtr == '\0' && parsed >= 0) {
-            reqContentLength = static_cast<int64_t>(parsed);
-          }
-        }
-      } else if (iequals(name, nameLen, "Content-Type")) {
-        if (valLen >= 33 && strncasecmp(val, "application/x-www-form-urlencoded", 33) == 0) {
-          isFormUrlEncoded = true;
-        }
-      } else if (iequals(name, nameLen, "Expect")) {
-        if (iequals(val, valLen, "100-continue")) {
-          expectContinue = true;
-        }
+    if (iequals(name, nameLen, "Content-Length")) {
+      char numBuf[24];
+      uint64_t parsed = 0;
+      if (valLen == 0 || valLen >= sizeof(numBuf)) {
+        send(400, "text/plain", "Bad Content-Length");
+        return;
       }
-
-      if (isCollectedHeader(name, nameLen)) {
-        reqHeaders.push_back({std::string(name, nameLen), std::string(val, valLen)});
+      memcpy(numBuf, val, valLen);
+      numBuf[valLen] = '\0';
+      if (!xfer::parseU64(numBuf, parsed) || parsed > static_cast<uint64_t>(INT64_MAX)) {
+        send(400, "text/plain", "Bad Content-Length");
+        return;
+      }
+      if (hasContentLength && static_cast<uint64_t>(reqContentLength) != parsed) {
+        send(400, "text/plain", "Conflicting Content-Length");
+        return;
+      }
+      reqContentLength = static_cast<int64_t>(parsed);
+      hasContentLength = true;
+    } else if (iequals(name, nameLen, "Transfer-Encoding")) {
+      send(501, "text/plain", "Transfer-Encoding not supported");
+      return;
+    } else if (iequals(name, nameLen, "Content-Type")) {
+      if (valLen >= 33 && strncasecmp(val, "application/x-www-form-urlencoded", 33) == 0) {
+        isFormUrlEncoded = true;
+      }
+    } else if (iequals(name, nameLen, "Expect")) {
+      if (iequals(val, valLen, "100-continue")) {
+        expectContinue = true;
       }
     }
-    if (!cr || cr + 2 > hdrEnd) {
+
+    if (isCollectedHeader(name, nameLen)) {
+      if (reqHeaders.size() >= kMaxReqHeaders) {
+        send(431, "text/plain", "Too many headers");
+        return;
+      }
+      reqHeaders.push_back({std::string(name, nameLen), std::string(val, valLen)});
+    }
+    if (!crlf) {
       break;
     }
-    line = cr + 2;
-  }
-
-  if (expectContinue) {
-    static constexpr char kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
-    (void)xfer::writeAll(fd, reinterpret_cast<const uint8_t*>(kContinue), sizeof(kContinue) - 1);
+    line = crlf + 2;
   }
 
   for (const auto& rr : rawRoutes) {
     if (rr.method == method && rr.uri == uri) {
-      handleRawRequest(rr, preview, previewLen);
-      close(fd);
-      activeFd = -1;
+      handleRawRequest(rr, preview, previewLen, expectContinue, reqStartMs);
       return;
     }
   }
 
-  if (queryStart && queryLen > 0) {
-    parseQueryParams(queryStart, queryLen);
+  const Route* matchedRoute = nullptr;
+  for (const auto& r : routes) {
+    if (r.method == method && r.uri == uri) {
+      matchedRoute = &r;
+      break;
+    }
+  }
+
+  if (!matchedRoute) {
+    if (notFoundHandler) {
+      notFoundHandler();
+    }
+    return;
+  }
+
+  if (queryStart && queryLen > 0 && !parseQueryParams(queryStart, queryLen)) {
+    send(400, "text/plain", "Bad query");
+    return;
   }
 
   if (method == HttpMethod::Post && isFormUrlEncoded && reqContentLength > 0) {
     if (static_cast<size_t>(reqContentLength) > kMaxFormBodyBytes) {
       send(413, "text/plain", "Body too large");
-      close(fd);
-      activeFd = -1;
       return;
+    }
+    if (expectContinue) {
+      static constexpr char kContinue[] = "HTTP/1.1 100 Continue\r\n\r\n";
+      (void)xfer::writeAll(fd, reinterpret_cast<const uint8_t*>(kContinue), sizeof(kContinue) - 1);
     }
     const size_t bodyLen = static_cast<size_t>(reqContentLength);
     std::string formBody;
@@ -543,35 +654,24 @@ void HttpServer::handleClient() {
       memcpy(&formBody[0], preview, got);
     }
     while (got < bodyLen) {
-      xfer::pumpNetwork();
-      const int n = recv(fd, &formBody[got], bodyLen - got, 0);
+      if (millis() - reqStartMs >= xfer::kRequestHeaderDeadlineMs) {
+        send(408, "text/plain", "Request timeout");
+        return;
+      }
+      const int n = xfer::recvSlice(fd, &formBody[got], bodyLen - got, xfer::kUploadSocketTimeoutMs, reqStartMs,
+                                    xfer::kRequestHeaderDeadlineMs);
       if (n <= 0) {
-        if (n < 0 && errno == EINTR) {
-          continue;
-        }
-        close(fd);
-        activeFd = -1;
         return;
       }
       got += static_cast<size_t>(n);
     }
-    parseQueryParams(formBody.data(), formBody.size());
-  }
-
-  bool handled = false;
-  for (const auto& r : routes) {
-    if (r.method == method && r.uri == uri) {
-      if (r.handler) {
-        r.handler();
-      }
-      handled = true;
-      break;
+    if (!parseQueryParams(formBody.data(), formBody.size())) {
+      send(400, "text/plain", "Bad form body");
+      return;
     }
   }
-  if (!handled && notFoundHandler) {
-    notFoundHandler();
-  }
 
-  close(fd);
-  activeFd = -1;
+  if (matchedRoute->handler) {
+    matchedRoute->handler();
+  }
 }

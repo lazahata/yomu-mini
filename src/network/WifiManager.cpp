@@ -45,42 +45,66 @@ void WifiManager::onEvent(void* arg, const char* base, const int32_t id, void* d
   if (base == WIFI_EVENT) {
     if (id == WIFI_EVENT_SCAN_DONE) {
       const auto* ev = static_cast<const wifi_event_sta_scan_done_t*>(data);
-      self->scanStatus = ev ? ev->status : 0;
-      if (self->scanStatus != 0) {
+      const uint32_t status = ev ? ev->status : 0;
+      portENTER_CRITICAL(&self->mux);
+      self->scanStatus = status;
+      if (status != 0) {
         self->scanFailed = true;
       }
       self->scanRunning = false;
       self->scanDone = true;
+      portEXIT_CRITICAL(&self->mux);
+    } else if (id == WIFI_EVENT_STA_CONNECTED) {
+      portENTER_CRITICAL(&self->mux);
+      self->intentionalDisconnect = false;
+      portEXIT_CRITICAL(&self->mux);
     } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
       const auto* ev = static_cast<const wifi_event_sta_disconnected_t*>(data);
       const uint8_t reason = ev ? ev->reason : 0;
+      bool shouldReconnect = false;
+      portENTER_CRITICAL(&self->mux);
       self->connected = false;
       self->ipAddr = 0;
-      self->lastDisconnectReason = reason;
-      if (self->autoReconnect) {
-        (void)esp_wifi_connect();
-      } else if (self->connecting) {
-        if (isFatalDisconnectReason(reason) || self->connectRetries >= 2) {
-          self->connecting = false;
-          self->connectFailed = true;
-        } else {
-          self->connectRetries = static_cast<uint8_t>(self->connectRetries + 1);
-          (void)esp_wifi_connect();
+      if (self->intentionalDisconnect && reason == WIFI_REASON_ASSOC_LEAVE) {
+        // Stale disconnect emitted asynchronously by our own esp_wifi_disconnect().
+        self->intentionalDisconnect = false;
+      } else {
+        self->intentionalDisconnect = false;
+        self->lastDisconnectReason = reason;
+        if (self->autoReconnect) {
+          shouldReconnect = true;
+        } else if (self->connecting) {
+          if (isFatalDisconnectReason(reason) || self->connectRetries >= 2) {
+            self->connecting = false;
+            self->connectFailed = true;
+          } else {
+            self->connectRetries = static_cast<uint8_t>(self->connectRetries + 1);
+            shouldReconnect = true;
+          }
         }
+      }
+      portEXIT_CRITICAL(&self->mux);
+      if (shouldReconnect) {
+        (void)esp_wifi_connect();
       }
     }
   } else if (base == IP_EVENT) {
     if (id == IP_EVENT_STA_GOT_IP) {
       const auto* ev = static_cast<const ip_event_got_ip_t*>(data);
+      portENTER_CRITICAL(&self->mux);
       if (ev) {
         self->ipAddr = ev->ip_info.ip.addr;
       }
       self->connected = true;
       self->connecting = false;
       self->connectFailed = false;
+      self->intentionalDisconnect = false;
+      portEXIT_CRITICAL(&self->mux);
     } else if (id == IP_EVENT_STA_LOST_IP) {
+      portENTER_CRITICAL(&self->mux);
       self->connected = false;
       self->ipAddr = 0;
+      portEXIT_CRITICAL(&self->mux);
     }
   }
 }
@@ -140,16 +164,20 @@ bool WifiManager::ensureStarted() {
 
 void WifiManager::startScan() {
   if (!ensureStarted()) {
+    portENTER_CRITICAL(&mux);
     scanRunning = false;
     scanDone = true;
     scanFailed = true;
+    portEXIT_CRITICAL(&mux);
     return;
   }
   LOG_INF("WIFI", "Scan starting");
+  portENTER_CRITICAL(&mux);
   scanDone = false;
   scanFailed = false;
   scanStatus = 0;
   scanRunning = true;
+  portEXIT_CRITICAL(&mux);
   wifi_scan_config_t cfg{};
   cfg.scan_type = WIFI_SCAN_TYPE_ACTIVE;
   cfg.scan_time.active.min = 100;
@@ -157,20 +185,30 @@ void WifiManager::startScan() {
   const esp_err_t err = esp_wifi_scan_start(&cfg, false);
   if (err != ESP_OK) {
     LOG_ERR("WIFI", "esp_wifi_scan_start failed (%d)", static_cast<int>(err));
+    portENTER_CRITICAL(&mux);
     scanRunning = false;
     scanDone = true;
     scanFailed = true;
+    portEXIT_CRITICAL(&mux);
   }
 }
 
 bool WifiManager::scanComplete(std::vector<Network>& out) {
+  bool failed = false;
+  uint32_t status = 0;
+  portENTER_CRITICAL(&mux);
   if (scanRunning || !scanDone) {
+    portEXIT_CRITICAL(&mux);
     return false;
   }
   scanDone = false;
-  if (scanFailed) {
-    scanFailed = false;
-    LOG_ERR("WIFI", "Scan failed (status=%lu)", static_cast<unsigned long>(scanStatus));
+  failed = scanFailed;
+  scanFailed = false;
+  status = scanStatus;
+  portEXIT_CRITICAL(&mux);
+
+  if (failed) {
+    LOG_ERR("WIFI", "Scan failed (status=%lu)", static_cast<unsigned long>(status));
     out.clear();
     return true;
   }
@@ -230,13 +268,20 @@ bool WifiManager::scanComplete(std::vector<Network>& out) {
 void WifiManager::connect(const char* ssid, const char* password, const unsigned long timeoutMs) {
   if (!ssid || ssid[0] == '\0') {
     LOG_ERR("WIFI", "Refusing connect with empty SSID");
+    portENTER_CRITICAL(&mux);
     connectFailed = true;
+    portEXIT_CRITICAL(&mux);
     return;
   }
   if (!ensureStarted()) {
+    portENTER_CRITICAL(&mux);
     connectFailed = true;
+    portEXIT_CRITICAL(&mux);
     return;
   }
+
+  portENTER_CRITICAL(&mux);
+  const bool wasActive = connected || connecting;
   autoReconnect = false;
   connecting = false;
   connected = false;
@@ -244,9 +289,12 @@ void WifiManager::connect(const char* ssid, const char* password, const unsigned
   connectRetries = 0;
   lastDisconnectReason = 0;
   ipAddr = 0;
+  const uint32_t epoch = ++connectEpoch;
+  intentionalDisconnect = intentionalDisconnect || wasActive;
+  portEXIT_CRITICAL(&mux);
   currentSsid = ssid;
 
-  LOG_INF("WIFI", "Connecting to '%s'", ssid);
+  LOG_INF("WIFI", "Connecting to '%s' (attempt #%lu)", ssid, static_cast<unsigned long>(epoch));
   (void)esp_wifi_disconnect();
 
   wifi_config_t cfg{};
@@ -256,7 +304,7 @@ void WifiManager::connect(const char* ssid, const char* password, const unsigned
   if (hasPass) {
     const size_t passLen = strnlen(password, sizeof(cfg.sta.password));
     memcpy(cfg.sta.password, password, passLen);
-    cfg.sta.threshold.authmode = WIFI_AUTH_WEP;
+    cfg.sta.threshold.authmode = WIFI_AUTH_WPA_WPA2_PSK;
   } else {
     cfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
   }
@@ -265,43 +313,67 @@ void WifiManager::connect(const char* ssid, const char* password, const unsigned
 
   if (esp_wifi_set_config(WIFI_IF_STA, &cfg) != ESP_OK) {
     LOG_ERR("WIFI", "esp_wifi_set_config failed");
+    portENTER_CRITICAL(&mux);
     connectFailed = true;
+    intentionalDisconnect = false;
+    portEXIT_CRITICAL(&mux);
     return;
   }
+  portENTER_CRITICAL(&mux);
   connecting = true;
+  portEXIT_CRITICAL(&mux);
   connectStartMs = millis();
   connectTimeoutMs = timeoutMs == 0 ? kConnectTimeoutMs : timeoutMs;
   if (esp_wifi_connect() != ESP_OK) {
+    portENTER_CRITICAL(&mux);
     connecting = false;
     connectFailed = true;
+    intentionalDisconnect = false;
+    portEXIT_CRITICAL(&mux);
     LOG_ERR("WIFI", "esp_wifi_connect failed");
   }
 }
 
 void WifiManager::abortConnect() {
+  portENTER_CRITICAL(&mux);
+  const bool wasActive = connected || connecting;
   autoReconnect = false;
   connecting = false;
+  intentionalDisconnect = intentionalDisconnect || wasActive;
+  portEXIT_CRITICAL(&mux);
   if (started) {
     (void)esp_wifi_disconnect();
   }
 }
 
 WifiManager::ConnectState WifiManager::pollConnect() {
-  if (connected) {
+  bool isConn = false;
+  bool hasFailed = false;
+  uint8_t reason = 0;
+  portENTER_CRITICAL(&mux);
+  isConn = connected;
+  hasFailed = connectFailed;
+  reason = lastDisconnectReason;
+  portEXIT_CRITICAL(&mux);
+
+  if (isConn) {
     (void)esp_wifi_set_ps(WIFI_PS_NONE);
     LOG_INF("WIFI", "Connected, ip=%s", localIP().c_str());
     return ConnectState::Connected;
   }
-  if (connectFailed) {
-    LOG_ERR("WIFI", "Connect failed (reason=%u)", static_cast<unsigned>(lastDisconnectReason));
+  if (hasFailed) {
+    LOG_ERR("WIFI", "Connect failed (reason=%u)", static_cast<unsigned>(reason));
     if (started) {
       (void)esp_wifi_disconnect();
     }
     return ConnectState::Failed;
   }
   if (millis() - connectStartMs > connectTimeoutMs) {
-    LOG_ERR("WIFI", "Connect timed out (reason=%u)", static_cast<unsigned>(lastDisconnectReason));
+    LOG_ERR("WIFI", "Connect timed out (reason=%u)", static_cast<unsigned>(reason));
+    portENTER_CRITICAL(&mux);
     connecting = false;
+    intentionalDisconnect = true;
+    portEXIT_CRITICAL(&mux);
     if (started) {
       (void)esp_wifi_disconnect();
     }
@@ -315,11 +387,22 @@ void WifiManager::prepareForTransfer() {
     return;
   }
   (void)esp_wifi_set_ps(WIFI_PS_NONE);
+  portENTER_CRITICAL(&mux);
   autoReconnect = true;
+  portEXIT_CRITICAL(&mux);
+}
+
+bool WifiManager::isConnected() const {
+  portENTER_CRITICAL(&mux);
+  const bool res = connected;
+  portEXIT_CRITICAL(&mux);
+  return res;
 }
 
 std::string WifiManager::localIP() const {
+  portENTER_CRITICAL(&mux);
   const uint32_t addr = ipAddr;
+  portEXIT_CRITICAL(&mux);
   if (addr == 0) {
     return "0.0.0.0";
   }
@@ -329,17 +412,24 @@ std::string WifiManager::localIP() const {
   return buf;
 }
 
-std::string WifiManager::ssid() const { return connected ? currentSsid : std::string(); }
+std::string WifiManager::ssid() const { return isConnected() ? currentSsid : std::string(); }
 
 void WifiManager::disconnect() {
+  portENTER_CRITICAL(&mux);
   autoReconnect = false;
-  connecting = false;
-  connected = false;
-  ipAddr = 0;
+  intentionalDisconnect = true;
+  portEXIT_CRITICAL(&mux);
   if (started) {
     (void)esp_wifi_disconnect();
     (void)esp_wifi_stop();
     (void)esp_wifi_set_mode(WIFI_MODE_NULL);
     started = false;
   }
+  portENTER_CRITICAL(&mux);
+  connecting = false;
+  connected = false;
+  connectFailed = false;
+  intentionalDisconnect = false;
+  ipAddr = 0;
+  portEXIT_CRITICAL(&mux);
 }
