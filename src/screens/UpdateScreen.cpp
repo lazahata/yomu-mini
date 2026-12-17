@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "app/SdLog.h"
 #include "ui/UiText.h"
 #include "ui/fontIds.h"
 
@@ -65,6 +66,7 @@ void UpdateScreen::loop() {
     gfx.drawCenteredText(FONT_UI, gfx.height() / 2 + 28, uiText::restarting);
     gfx.present(HalDisplay::HALF_REFRESH);
     delay(800);
+    sdlog::flush();
     esp_restart();
   } else if (state == State::Failed) {
     if (input.wasReleased(MappedInput::Button::Back) || input.wasReleased(MappedInput::Button::Confirm)) {
@@ -90,5 +92,5 @@ void UpdateScreen::render() {
     gfx.drawCenteredText(FONT_UI, gfx.height() - 80, uiText::confirmToFlash);
     gfx.drawCenteredText(FONT_UI, gfx.height() - 52, uiText::backToCancel);
   }
-  gfx.present(HalDisplay::FAST_REFRESH);
+  presentUi();
 }

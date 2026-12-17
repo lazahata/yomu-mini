@@ -2,6 +2,7 @@
 
 #include <Gfx.h>
 #include <HalStorage.h>
+#include <HalTime.h>
 #include <Logging.h>
 #include <Memory.h>
 
@@ -202,7 +203,10 @@ void ReaderScreen::loop() {
   const int delta = input.consumeReaderPageDelta();
 
   if (delta > 0) {
-    const uint32_t maxForward = bookPageCount() > 0 ? bookPageCount() - 1 - page : 0;
+    const uint16_t count = bookPageCount();
+    const uint32_t maxForward = (count > 0 && page < static_cast<uint32_t>(count - 1))
+                                    ? static_cast<uint32_t>(count - 1) - page
+                                    : 0;
     const uint32_t step = std::min(static_cast<uint32_t>(delta), maxForward);
     if (step > 0) {
       const uint32_t target = page + step;
@@ -215,7 +219,7 @@ void ReaderScreen::loop() {
         if (book->ensureGlobal(target, &ReaderScreen::onOpenProgress, this)) {
           if (book->pagesBefore() != frontBefore) {
             const uint32_t here = book->globalForAtom(atom);
-            page = here;
+            page = here + step;
           } else {
             page = target;
           }
@@ -280,6 +284,7 @@ void ReaderScreen::onOpenProgress(void* ctx, const uint16_t done, const uint16_t
 }
 
 void ReaderScreen::showOpenProgress(const uint16_t done, const uint16_t total) {
+  feedLoopWDT();
   yield();
   constexpr unsigned long kMinMs = 4000;
   const unsigned long now = millis();

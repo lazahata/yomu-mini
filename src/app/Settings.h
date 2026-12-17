@@ -8,6 +8,7 @@ struct Settings {
   static constexpr uint16_t kMinVersion = 3;
   static constexpr const char* kDir = "/.yomu";
   static constexpr const char* kPath = "/.yomu/settings.bin";
+  static constexpr const char* kTmpPath = "/.yomu/settings.bin.tmp";
   // trueSleepMinutes: 0 = none, else 5 / 10 / 15 minutes.
   static constexpr uint8_t kSleepNone = 0;
   static constexpr uint8_t kSleep5Min = 5;

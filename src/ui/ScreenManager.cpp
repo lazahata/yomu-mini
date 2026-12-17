@@ -1,6 +1,7 @@
 #include "ui/ScreenManager.h"
 
 #include <HalPowerManager.h>
+#include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
 
@@ -62,7 +63,13 @@ void ScreenManager::applyPending() {
         current->onExit();
         current.reset();
       }
-      stack.clear();
+      while (!stack.empty()) {
+        auto s = std::move(stack.back());
+        stack.pop_back();
+        if (s) {
+          s->onExit();
+        }
+      }
     } else if (pendingAction == Pending::Push) {
       if (current) {
         stack.push_back(std::move(current));
@@ -169,7 +176,7 @@ bool ScreenManager::goToWifiFileTransfer() {
 
 void ScreenManager::showMessage(const char* text) {
   LOG_INF("SCR", "Message: %s", text ? text : "");
-  auto message = makeScreen<MessageScreen>(gfx, input, "message", text);
+  auto message = makeScreen<MessageScreen>(gfx, input, "message", text, Storage.ready());
   if (message) {
     replace(std::move(message));
   }

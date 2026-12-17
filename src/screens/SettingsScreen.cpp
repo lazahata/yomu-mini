@@ -22,19 +22,44 @@
 #endif
 
 namespace {
+enum class Item : uint8_t {
+  Sleep,
+  Refresh,
+  Night,
+  Font,
+  FontSize,
+  Margin,
+  Tilt,
+  GyroAutoOff,
+  ClearCache,
+  UpdateFirmware,
+  Back,
+};
+
+struct ItemList {
+  const Item* items;
+  int count;
+};
+
+constexpr Item kItemsWithTilt[] = {
+    Item::Sleep,      Item::Refresh,        Item::Night,      Item::Font,
+    Item::FontSize,   Item::Margin,         Item::Tilt,       Item::GyroAutoOff,
+    Item::ClearCache, Item::UpdateFirmware, Item::Back,
+};
+
+constexpr Item kItemsNoTilt[] = {
+    Item::Sleep,      Item::Refresh,        Item::Night, Item::Font,
+    Item::FontSize,   Item::Margin,         Item::ClearCache,
+    Item::UpdateFirmware, Item::Back,
+};
+
 // Tilt page-turn is offered when the QMI8658 IMU answers.
-bool hasTilt() { return halTiltSensor.isAvailable(); }
-constexpr int kSleep = 0;
-constexpr int kRefresh = 1;
-constexpr int kNight = 2;
-constexpr int kFont = 3;
-constexpr int kFontSize = 4;
-constexpr int kMargin = 5;
-int itemCount() { return hasTilt() ? 11 : 9; }
-int tiltIndex() { return 6; }
-int gyroIndex() { return 7; }
-int cacheIndex() { return hasTilt() ? 8 : 6; }
-int firmwareIndex() { return hasTilt() ? 9 : 7; }
+ItemList activeItems() {
+  if (halTiltSensor.isAvailable()) {
+    return {kItemsWithTilt, static_cast<int>(sizeof(kItemsWithTilt) / sizeof(kItemsWithTilt[0]))};
+  }
+  return {kItemsNoTilt, static_cast<int>(sizeof(kItemsNoTilt) / sizeof(kItemsNoTilt[0]))};
+}
 
 void bumpFontEm() {
   switch (settings.fontEmPx) {
@@ -67,22 +92,6 @@ void bumpMargin() {
     default:
       settings.topMarginPx = 0;
       break;
-  }
-}
-
-void formatTrueSleep(char* out, size_t outSize) {
-  if (settings.trueSleepMinutes == Settings::kSleepNone) {
-    snprintf(out, outSize, "%s", uiText::powerOffNone);
-  } else {
-    snprintf(out, outSize, uiText::powerOffMin, settings.trueSleepMinutes);
-  }
-}
-
-void formatGyroAutoOff(char* out, size_t outSize) {
-  if (settings.gyroAutoOffSeconds == 0) {
-    snprintf(out, outSize, "%s", uiText::gyroAutoOffNone);
-  } else {
-    snprintf(out, outSize, uiText::gyroAutoOffSec, settings.gyroAutoOffSeconds);
   }
 }
 
@@ -120,16 +129,6 @@ void bumpTrueSleep() {
   }
 }
 
-char refreshBuf[48];
-
-const char* refreshLabel() {
-  if (settings.refreshEveryNPages == 1) {
-    return uiText::refreshEveryPage;
-  }
-  snprintf(refreshBuf, sizeof(refreshBuf), uiText::refreshEveryN, settings.refreshEveryNPages);
-  return refreshBuf;
-}
-
 void bumpRefresh() {
   switch (settings.refreshEveryNPages) {
     case 1:
@@ -149,6 +148,57 @@ void bumpRefresh() {
       break;
   }
 }
+
+const char* formatItemLabel(const Item item, char* buf, const size_t bufSize, const bool cacheArmed,
+                            const bool cacheCleared) {
+  switch (item) {
+    case Item::Sleep:
+      if (settings.trueSleepMinutes == Settings::kSleepNone) {
+        return uiText::powerOffNone;
+      }
+      snprintf(buf, bufSize, uiText::powerOffMin, settings.trueSleepMinutes);
+      return buf;
+    case Item::Refresh:
+      if (settings.refreshEveryNPages == 1) {
+        return uiText::refreshEveryPage;
+      }
+      snprintf(buf, bufSize, uiText::refreshEveryN, settings.refreshEveryNPages);
+      return buf;
+    case Item::Night:
+      snprintf(buf, bufSize, uiText::nightMode, settings.nightMode ? uiText::on : uiText::off);
+      return buf;
+    case Item::Font:
+      return uiText::readingFont;
+    case Item::FontSize:
+      snprintf(buf, bufSize, uiText::fontSizePx, settings.fontEmPx);
+      return buf;
+    case Item::Margin:
+      if (settings.topMarginPx == 0) {
+        return uiText::topMarginNone;
+      }
+      snprintf(buf, bufSize, uiText::topMarginPx, settings.topMarginPx);
+      return buf;
+    case Item::Tilt:
+      snprintf(buf, bufSize, uiText::tiltPageTurn, settings.tiltPageTurn ? uiText::on : uiText::off);
+      return buf;
+    case Item::GyroAutoOff:
+      if (settings.gyroAutoOffSeconds == 0) {
+        return uiText::gyroAutoOffNone;
+      }
+      snprintf(buf, bufSize, uiText::gyroAutoOffSec, settings.gyroAutoOffSeconds);
+      return buf;
+    case Item::ClearCache:
+      if (cacheArmed) {
+        return uiText::clearCacheConfirm;
+      }
+      return cacheCleared ? uiText::cacheCleared : uiText::clearCache;
+    case Item::UpdateFirmware:
+      return uiText::updateFirmware;
+    case Item::Back:
+      return uiText::back;
+  }
+  return "";
+}
 }  // namespace
 
 void SettingsScreen::loop() {
@@ -162,59 +212,71 @@ void SettingsScreen::loop() {
   if (halClock.getLocalTime(hour, minute, settings.clockUtcOffsetQ) && minute != shownMinute) {
     requestUpdate();
   }
-  if (ui::applyDelta(index, input.consumeNavigationDelta(), itemCount())) {
+  const ItemList list = activeItems();
+  if (index >= list.count) {
+    index = list.count - 1;
+  }
+  if (ui::applyDelta(index, input.consumeNavigationDelta(), list.count)) {
     cacheArmed = false;
     requestUpdate();
   } else if (input.wasReleased(MappedInput::Button::Confirm)) {
-    if (index == kSleep) {
-      bumpTrueSleep();
-      char sleepLog[48];
-      formatTrueSleep(sleepLog, sizeof(sleepLog));
-      LOG_INF("SET", "%s", sleepLog);
-    } else if (index == kRefresh) {
-      bumpRefresh();
-      LOG_INF("SET", "%s", refreshLabel());
-    } else if (index == kNight) {
-      settings.nightMode = settings.nightMode ? 0 : 1;
-      display.setInverted(settings.nightMode != 0);
-      LOG_INF("SET", "Night mode %s", settings.nightMode ? "on" : "off");
-    } else if (index == kFont) {
-      auto screen = makeUniqueNoThrow<FontsScreen>(gfx, input);
-      if (!screen) {
-        LOG_ERR("SET", "OOM: fonts");
+    switch (list.items[index]) {
+      case Item::Sleep:
+        bumpTrueSleep();
+        LOG_INF("SET", "Auto power-off %u min", settings.trueSleepMinutes);
+        break;
+      case Item::Refresh:
+        bumpRefresh();
+        LOG_INF("SET", "Full refresh every %u pages", settings.refreshEveryNPages);
+        break;
+      case Item::Night:
+        settings.nightMode = settings.nightMode ? 0 : 1;
+        display.setInverted(settings.nightMode != 0);
+        LOG_INF("SET", "Night mode %s", settings.nightMode ? "on" : "off");
+        break;
+      case Item::Font: {
+        auto screen = makeUniqueNoThrow<FontsScreen>(gfx, input);
+        if (!screen) {
+          LOG_ERR("SET", "OOM: fonts");
+          return;
+        }
+        push(std::move(screen));
         return;
       }
-      push(std::move(screen));
-      return;
-    } else if (index == kFontSize) {
-      bumpFontEm();
-      LOG_INF("SET", "Font size %upx", settings.fontEmPx);
-    } else if (index == kMargin) {
-      bumpMargin();
-      LOG_INF("SET", "Margin %upx", settings.topMarginPx);
-    } else if (hasTilt() && index == tiltIndex()) {
-      settings.tiltPageTurn = settings.tiltPageTurn ? 0 : 1;
-      LOG_INF("SET", "Tilt page turn %s", settings.tiltPageTurn ? "on" : "off");
-    } else if (hasTilt() && index == gyroIndex()) {
-      bumpGyroAutoOff();
-      LOG_INF("SET", "Gyro auto-off %u sec", settings.gyroAutoOffSeconds);
-    } else if (index == cacheIndex()) {
-      if (!cacheArmed) {
-        cacheArmed = true;
-        cacheCleared = false;
-      } else {
-        BookCache::clearAll();
-        cacheArmed = false;
-        cacheCleared = true;
-      }
-    } else if (index == firmwareIndex()) {
-      settings.save();
-      goToFirmwareUpdate();
-      return;
-    } else {
-      settings.save();
-      finish();
-      return;
+      case Item::FontSize:
+        bumpFontEm();
+        LOG_INF("SET", "Font size %upx", settings.fontEmPx);
+        break;
+      case Item::Margin:
+        bumpMargin();
+        LOG_INF("SET", "Margin %upx", settings.topMarginPx);
+        break;
+      case Item::Tilt:
+        settings.tiltPageTurn = settings.tiltPageTurn ? 0 : 1;
+        LOG_INF("SET", "Tilt page turn %s", settings.tiltPageTurn ? "on" : "off");
+        break;
+      case Item::GyroAutoOff:
+        bumpGyroAutoOff();
+        LOG_INF("SET", "Gyro auto-off %u sec", settings.gyroAutoOffSeconds);
+        break;
+      case Item::ClearCache:
+        if (!cacheArmed) {
+          cacheArmed = true;
+          cacheCleared = false;
+        } else {
+          BookCache::clearAll();
+          cacheArmed = false;
+          cacheCleared = true;
+        }
+        break;
+      case Item::UpdateFirmware:
+        settings.save();
+        goToFirmwareUpdate();
+        return;
+      case Item::Back:
+        settings.save();
+        finish();
+        return;
     }
     settings.save();
     requestUpdate();
@@ -237,48 +299,13 @@ void SettingsScreen::render() {
   snprintf(bat, sizeof(bat), "%u%%", static_cast<unsigned>(powerManager.getBatteryPercentage()));
   gfx.drawText(FONT_UI, gfx.width() - gfx.textWidth(FONT_UI, bat) - 12, 8, bat);
 
-  char deep[48];
-  char night[48];
-  char fontSize[48];
-  char margin[48];
-  char tilt[48];
-  char gyro[48];
-  formatTrueSleep(deep, sizeof(deep));
-  snprintf(night, sizeof(night), uiText::nightMode, settings.nightMode ? uiText::on : uiText::off);
-  snprintf(fontSize, sizeof(fontSize), uiText::fontSizePx, settings.fontEmPx);
-  if (settings.topMarginPx == 0) {
-    snprintf(margin, sizeof(margin), "%s", uiText::topMarginNone);
-  } else {
-    snprintf(margin, sizeof(margin), uiText::topMarginPx, settings.topMarginPx);
-  }
-  snprintf(tilt, sizeof(tilt), uiText::tiltPageTurn, settings.tiltPageTurn ? uiText::on : uiText::off);
-  formatGyroAutoOff(gyro, sizeof(gyro));
-
-  const char* cacheLabel =
-      cacheArmed ? uiText::clearCacheConfirm : (cacheCleared ? uiText::cacheCleared : uiText::clearCache);
-  const char* labels[11];
-  labels[0] = deep;
-  labels[1] = refreshLabel();
-  labels[2] = night;
-  labels[3] = uiText::readingFont;
-  labels[4] = fontSize;
-  labels[5] = margin;
-  if (hasTilt()) {
-    labels[6] = tilt;
-    labels[7] = gyro;
-    labels[8] = cacheLabel;
-    labels[9] = uiText::updateFirmware;
-    labels[10] = uiText::back;
-  } else {
-    labels[6] = cacheLabel;
-    labels[7] = uiText::updateFirmware;
-    labels[8] = uiText::back;
-  }
-
+  const ItemList list = activeItems();
   const int rowH = gfx.lineHeight(FONT_UI) + 10;
   const int startY = 90;
-  for (int i = 0; i < itemCount(); ++i) {
-    ui::drawMenuRow(gfx, startY + i * rowH, rowH, labels[i], i == index);
+  char labelBuf[48];
+  for (int i = 0; i < list.count; ++i) {
+    const char* label = formatItemLabel(list.items[i], labelBuf, sizeof(labelBuf), cacheArmed, cacheCleared);
+    ui::drawMenuRow(gfx, startY + i * rowH, rowH, label, i == index);
   }
 
   gfx.drawCenteredText(FONT_UI, gfx.height() - 40, "yomu " YOMU_VERSION);

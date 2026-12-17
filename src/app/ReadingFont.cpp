@@ -10,22 +10,26 @@
 
 namespace fontfile {
 
+bool equalsI(const char* s, const char* lowerLit, const size_t len) {
+  for (size_t i = 0; i < len; ++i) {
+    char a = s[i];
+    if (a >= 'A' && a <= 'Z') {
+      a = static_cast<char>(a - 'A' + 'a');
+    }
+    if (a != lowerLit[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool endsWithI(const char* name, const char* ext) {
   const size_t n = strlen(name);
   const size_t e = strlen(ext);
   if (n < e) {
     return false;
   }
-  for (size_t i = 0; i < e; ++i) {
-    char a = name[n - e + i];
-    if (a >= 'A' && a <= 'Z') {
-      a = static_cast<char>(a - 'A' + 'a');
-    }
-    if (a != ext[i]) {
-      return false;
-    }
-  }
-  return true;
+  return equalsI(name + n - e, ext, e);
 }
 
 bool fontExt(const char* name) {
@@ -40,7 +44,7 @@ bool stripDuplicateExt(char* name) {
   const size_t n = strlen(name);
   for (const char* ext : {".ttf", ".otf", ".ttc"}) {
     const size_t e = strlen(ext);
-    if (n > e * 2 && endsWithI(name, ext) && endsWithI(name + n - e * 2, ext)) {
+    if (n > e * 2 && equalsI(name + n - e, ext, e) && equalsI(name + n - e * 2, ext, e)) {
       name[n - e] = '\0';
       return true;
     }

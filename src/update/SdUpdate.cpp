@@ -1,8 +1,9 @@
 #include "update/SdUpdate.h"
 
-#include <HalTime.h>
 #include <HalStorage.h>
+#include <HalTime.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <esp_rom_crc.h>
@@ -20,12 +21,13 @@ constexpr size_t kShaTrailer = 32;
 constexpr uint8_t kMagic = 0xE9;
 constexpr uint8_t kChecksumSeed = 0xEF;
 constexpr uint8_t kMaxSegments = 16;
+constexpr uint32_t kAppDescMagic = 0xABCD5432u;  // ESP_APP_DESC_MAGIC_WORD
+constexpr size_t kAppDescSize = 256;             // sizeof(esp_app_desc_t)
 constexpr size_t kBlk = 64 * 1024;
 constexpr uint32_t kOtaImgNew = 0;
 constexpr uint32_t kOtaImgInvalid = 3;
 constexpr uint32_t kOtaImgAborted = 4;
 
-uint8_t gBuf[kChunk];
 const char* gError = "invalid firmware";
 
 void setError(const char* e) { gError = e ? e : "invalid firmware"; }
@@ -62,20 +64,46 @@ bool readExact(HalFile& file, void* dst, size_t n) {
   return file.read(dst, n) == static_cast<int>(n);
 }
 
-bool feed(HalFile& file, size_t length, uint8_t* xorAccum, mbedtls_sha256_context* sha) {
+const char* checkImageHeader(const uint8_t header[kHeader], uint8_t* outSegCount = nullptr) {
+  if (header[0] != kMagic) {
+    return "not an ESP32 image";
+  }
+  uint16_t imageChip = 0;
+  memcpy(&imageChip, header + 12, sizeof(imageChip));
+  const uint16_t deviceChip = runningChipId();
+  if (deviceChip != 0xFFFF && imageChip != deviceChip) {
+    LOG_ERR("FW", "wrong chip image=0x%04X device=0x%04X", imageChip, deviceChip);
+    return "wrong device";
+  }
+  const uint8_t segCount = header[1];
+  if (segCount == 0 || segCount > kMaxSegments) {
+    return "invalid firmware";
+  }
+  if (header[23] != 1) {
+    LOG_ERR("FW", "missing appended SHA256 (flag=%u)", static_cast<unsigned>(header[23]));
+    return "invalid firmware";
+  }
+  if (outSegCount) {
+    *outSegCount = segCount;
+  }
+  return nullptr;
+}
+
+template <typename ReadFn>
+bool feed(ReadFn& readFn, uint8_t* buf, size_t length, uint8_t* xorAccum, mbedtls_sha256_context* sha) {
   size_t remaining = length;
   while (remaining > 0) {
     const size_t want = remaining > kChunk ? kChunk : remaining;
-    if (!readExact(file, gBuf, want)) {
+    if (!readFn(buf, want)) {
       return false;
     }
     if (sha) {
-      mbedtls_sha256_update(sha, gBuf, want);
+      mbedtls_sha256_update(sha, buf, want);
     }
     if (xorAccum) {
       uint8_t acc = *xorAccum;
       for (size_t i = 0; i < want; ++i) {
-        acc ^= gBuf[i];
+        acc ^= buf[i];
       }
       *xorAccum = acc;
     }
@@ -101,6 +129,11 @@ bool switchBoot(const esp_partition_t* dest) {
   if (!dest) {
     return false;
   }
+  const size_t appCount = esp_ota_get_app_partition_count();
+  if (appCount == 0 || appCount > 16) {
+    LOG_ERR("FW", "invalid OTA app count %u", static_cast<unsigned>(appCount));
+    return false;
+  }
   const esp_partition_t* otadata =
       esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, nullptr);
   if (!otadata || otadata->size < 2 * SPI_FLASH_SEC_SIZE) {
@@ -118,7 +151,7 @@ bool switchBoot(const esp_partition_t* dest) {
   int activeIdx = -1;
   uint32_t activeSeq = 0;
   for (int i = 0; i < 2; ++i) {
-    if (slots[i].otaSeq == 0xFFFFFFFFu) {
+    if (slots[i].otaSeq == 0 || slots[i].otaSeq == 0xFFFFFFFFu) {
       continue;
     }
     if (slots[i].crc != seqCrc(slots[i].otaSeq)) {
@@ -133,15 +166,16 @@ bool switchBoot(const esp_partition_t* dest) {
     }
   }
 
-  const uint32_t destIdx =
-      static_cast<uint32_t>(dest->subtype) - static_cast<uint32_t>(ESP_PARTITION_SUBTYPE_APP_OTA_0);
-  if (destIdx > 15) {
-    LOG_ERR("FW", "dest is not an OTA app");
+  const uint32_t destSub = static_cast<uint32_t>(dest->subtype);
+  const uint32_t baseSub = static_cast<uint32_t>(ESP_PARTITION_SUBTYPE_APP_OTA_0);
+  if (destSub < baseSub || (destSub - baseSub) >= appCount) {
+    LOG_ERR("FW", "dest is not a valid OTA app");
     return false;
   }
+  const uint32_t destIdx = destSub - baseSub;
 
   uint32_t newSeq = activeSeq + 1;
-  while (((newSeq - 1u) % 2u) != (destIdx % 2u)) {
+  while (((newSeq - 1u) % static_cast<uint32_t>(appCount)) != destIdx) {
     ++newSeq;
   }
 
@@ -168,6 +202,114 @@ sdUpdate::Check fail(sdUpdate::Check out, const char* error) {
   out.error = gError;
   return out;
 }
+
+template <typename ReadFn>
+sdUpdate::Check validateImage(ReadFn& readFn, const size_t totalSize, const size_t limit, uint8_t* buf,
+                              const char* readErr, uint8_t* outSha) {
+  sdUpdate::Check out;
+  out.size = totalSize;
+  if (out.size < kMinBytes) {
+    return fail(out, "file too small");
+  }
+  if (out.size > limit) {
+    return fail(out, "file too large");
+  }
+
+  uint8_t header[kHeader];
+  if (!readFn(header, kHeader)) {
+    return fail(out, readErr);
+  }
+  uint8_t segCount = 0;
+  if (const char* hdrErr = checkImageHeader(header, &segCount)) {
+    return fail(out, hdrErr);
+  }
+
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  ScopedCleanup freeSha([&]() { mbedtls_sha256_free(&sha); });
+  mbedtls_sha256_starts(&sha, 0);
+  mbedtls_sha256_update(&sha, header, kHeader);
+
+  uint8_t xorAccum = kChecksumSeed;
+  size_t pos = kHeader;
+  for (uint8_t i = 0; i < segCount; ++i) {
+    if (kSegHeader > out.size - pos) {
+      return fail(out, "invalid firmware");
+    }
+    uint8_t segHdr[kSegHeader];
+    if (!readFn(segHdr, kSegHeader)) {
+      return fail(out, readErr);
+    }
+    mbedtls_sha256_update(&sha, segHdr, kSegHeader);
+    pos += kSegHeader;
+    uint32_t dataLen = 0;
+    memcpy(&dataLen, segHdr + 4, sizeof(dataLen));
+    if (dataLen > out.size - pos) {
+      return fail(out, "invalid firmware");
+    }
+    if (i == 0) {
+      if (dataLen < kAppDescSize) {
+        LOG_ERR("FW", "First segment too small for app desc (%u)", static_cast<unsigned>(dataLen));
+        return fail(out, "invalid firmware");
+      }
+      uint32_t appMagic = 0;
+      if (!readFn(&appMagic, sizeof(appMagic))) {
+        return fail(out, readErr);
+      }
+      if (appMagic != kAppDescMagic) {
+        LOG_ERR("FW", "Missing app desc magic (0x%08lX)", static_cast<unsigned long>(appMagic));
+        return fail(out, "invalid firmware");
+      }
+      const auto* magicBytes = reinterpret_cast<const uint8_t*>(&appMagic);
+      mbedtls_sha256_update(&sha, magicBytes, sizeof(appMagic));
+      for (size_t b = 0; b < sizeof(appMagic); ++b) {
+        xorAccum ^= magicBytes[b];
+      }
+      pos += sizeof(appMagic);
+      if (!feed(readFn, buf, dataLen - sizeof(appMagic), &xorAccum, &sha)) {
+        return fail(out, readErr);
+      }
+      pos += dataLen - sizeof(appMagic);
+    } else {
+      if (!feed(readFn, buf, dataLen, &xorAccum, &sha)) {
+        return fail(out, readErr);
+      }
+      pos += dataLen;
+    }
+  }
+
+  const size_t padEnd = (pos + 16) & ~static_cast<size_t>(15);
+  const size_t expected = padEnd + kShaTrailer;
+  if (expected != out.size) {
+    LOG_ERR("FW", "size mismatch expected=%u actual=%u", static_cast<unsigned>(expected),
+            static_cast<unsigned>(out.size));
+    return fail(out, "invalid firmware");
+  }
+  const size_t padLen = padEnd - pos;
+  uint8_t padBuf[16];
+  if (padLen == 0 || padLen > sizeof(padBuf) || !readFn(padBuf, padLen)) {
+    return fail(out, "invalid firmware");
+  }
+  mbedtls_sha256_update(&sha, padBuf, padLen);
+  if (xorAccum != padBuf[padLen - 1]) {
+    LOG_ERR("FW", "checksum mismatch");
+    return fail(out, "invalid firmware");
+  }
+  uint8_t computed[kShaTrailer];
+  uint8_t stored[kShaTrailer];
+  mbedtls_sha256_finish(&sha, computed);
+  if (!readFn(stored, kShaTrailer) || memcmp(computed, stored, kShaTrailer) != 0) {
+    LOG_ERR("FW", "SHA256 mismatch");
+    return fail(out, "invalid firmware");
+  }
+  if (outSha) {
+    memcpy(outSha, computed, kShaTrailer);
+  }
+  setError("invalid firmware");
+  out.ok = true;
+  out.error = nullptr;
+  return out;
+}
 }  // namespace
 
 const char* sdUpdate::lastError() { return gError; }
@@ -181,124 +323,20 @@ sdUpdate::Check sdUpdate::inspect(const char* path) {
   if (!Storage.openFileForRead("FW", path, file) || !file) {
     return fail(out, "could not open file");
   }
-  out.size = file.fileSize();
-  if (out.size < kMinBytes) {
-    file.close();
-    return fail(out, "file too small");
+  // 4 KB chunk buffer: too large for stack and only needed during inspect/flash.
+  auto buf = makeUniqueNoThrow<uint8_t[]>(kChunk);
+  if (!buf) {
+    LOG_ERR("FW", "OOM: %u B update buffer", static_cast<unsigned>(kChunk));
+    return fail(out, "out of memory");
   }
-  const size_t limit = partitionLimit();
-  if (out.size > limit) {
-    file.close();
-    return fail(out, "file too large");
-  }
-
-  uint8_t header[kHeader];
-  if (!readExact(file, header, kHeader)) {
-    file.close();
-    return fail(out, "could not read file");
-  }
-  if (header[0] != kMagic) {
-    file.close();
-    return fail(out, "not an ESP32 image");
-  }
-  uint16_t imageChip = 0;
-  memcpy(&imageChip, header + 12, sizeof(imageChip));
-  const uint16_t deviceChip = runningChipId();
-  if (deviceChip != 0xFFFF && imageChip != deviceChip) {
-    LOG_ERR("FW", "wrong chip image=0x%04X device=0x%04X", imageChip, deviceChip);
-    file.close();
-    return fail(out, "wrong device");
-  }
-  const uint8_t segCount = header[1];
-  if (segCount == 0 || segCount > kMaxSegments) {
-    file.close();
-    return fail(out, "invalid firmware");
-  }
-  const bool hashAppended = header[23] != 0;
-
-  mbedtls_sha256_context sha;
-  mbedtls_sha256_init(&sha);
-  mbedtls_sha256_starts(&sha, 0);
-  mbedtls_sha256_update(&sha, header, kHeader);
-
-  uint8_t xorAccum = kChecksumSeed;
-  size_t pos = kHeader;
-  for (uint8_t i = 0; i < segCount; ++i) {
-    if (pos + kSegHeader > out.size) {
-      mbedtls_sha256_free(&sha);
-      file.close();
-      return fail(out, "invalid firmware");
-    }
-    uint8_t segHdr[kSegHeader];
-    if (!readExact(file, segHdr, kSegHeader)) {
-      mbedtls_sha256_free(&sha);
-      file.close();
-      return fail(out, "could not read file");
-    }
-    mbedtls_sha256_update(&sha, segHdr, kSegHeader);
-    pos += kSegHeader;
-    uint32_t dataLen = 0;
-    memcpy(&dataLen, segHdr + 4, sizeof(dataLen));
-    if (pos + dataLen > out.size) {
-      mbedtls_sha256_free(&sha);
-      file.close();
-      return fail(out, "invalid firmware");
-    }
-    if (!feed(file, dataLen, &xorAccum, &sha)) {
-      mbedtls_sha256_free(&sha);
-      file.close();
-      return fail(out, "could not read file");
-    }
-    pos += dataLen;
-  }
-
-  const size_t padEnd = (pos + 16) & ~static_cast<size_t>(15);
-  const size_t expected = padEnd + (hashAppended ? kShaTrailer : 0);
-  if (expected != out.size) {
-    LOG_ERR("FW", "size mismatch expected=%u actual=%u", static_cast<unsigned>(expected),
-            static_cast<unsigned>(out.size));
-    mbedtls_sha256_free(&sha);
-    file.close();
-    return fail(out, "invalid firmware");
-  }
-  const size_t padLen = padEnd - pos;
-  uint8_t padBuf[16];
-  if (padLen == 0 || padLen > sizeof(padBuf) || !readExact(file, padBuf, padLen)) {
-    mbedtls_sha256_free(&sha);
-    file.close();
-    return fail(out, "invalid firmware");
-  }
-  mbedtls_sha256_update(&sha, padBuf, padLen);
-  if (xorAccum != padBuf[padLen - 1]) {
-    LOG_ERR("FW", "checksum mismatch");
-    mbedtls_sha256_free(&sha);
-    file.close();
-    return fail(out, "invalid firmware");
-  }
-  if (hashAppended) {
-    uint8_t computed[kShaTrailer];
-    uint8_t stored[kShaTrailer];
-    mbedtls_sha256_finish(&sha, computed);
-    if (!readExact(file, stored, kShaTrailer) || memcmp(computed, stored, kShaTrailer) != 0) {
-      LOG_ERR("FW", "SHA256 mismatch");
-      mbedtls_sha256_free(&sha);
-      file.close();
-      return fail(out, "invalid firmware");
-    }
-  }
-  mbedtls_sha256_free(&sha);
-  file.close();
-  setError("invalid firmware");
-  out.ok = true;
-  out.error = nullptr;
-  return out;
+  auto readFile = [&](void* dst, const size_t n) { return readExact(file, dst, n); };
+  return validateImage(readFile, file.fileSize(), partitionLimit(), buf.get(), "could not read file", nullptr);
 }
 
 bool sdUpdate::flash(const char* path) {
   setError("write failed");
-  const Check check = inspect(path);
-  if (!check.ok) {
-    LOG_ERR("FW", "Reject %s: %s", path ? path : "", check.error ? check.error : "");
+  if (!path || path[0] == '\0' || !Storage.exists(path)) {
+    setError("file not found");
     return false;
   }
 
@@ -309,17 +347,65 @@ bool sdUpdate::flash(const char* path) {
     return false;
   }
 
-  HalFile file;
-  if (!Storage.openFileForRead("FW", path, file) || !file) {
-    LOG_ERR("FW", "Reopen failed %s", path);
-    setError("could not open file");
+  // 4 KB chunk buffer: too large for stack and only needed during inspect/flash.
+  auto buf = makeUniqueNoThrow<uint8_t[]>(kChunk);
+  if (!buf) {
+    LOG_ERR("FW", "OOM: %u B update buffer", static_cast<unsigned>(kChunk));
+    setError("out of memory");
     return false;
   }
 
-  LOG_INF("FW", "Flashing %s (%u bytes) -> %s", path, static_cast<unsigned>(check.size), dest->label);
+  HalFile file;
+  if (!Storage.openFileForRead("FW", path, file) || !file) {
+    LOG_ERR("FW", "Open failed %s", path);
+    setError("could not open file");
+    return false;
+  }
+  const size_t totalSize = file.fileSize();
+  if (totalSize < kMinBytes) {
+    setError("file too small");
+    return false;
+  }
+  if (totalSize > dest->size) {
+    setError("file too large");
+    return false;
+  }
+
+  // Fast pre-erase check of image header and app descriptor before erasing dest.
+  uint8_t prefix[kHeader + kSegHeader + sizeof(uint32_t)];
+  if (!readExact(file, prefix, sizeof(prefix))) {
+    setError("could not read file");
+    return false;
+  }
+  if (const char* hdrErr = checkImageHeader(prefix)) {
+    setError(hdrErr);
+    return false;
+  }
+  uint32_t seg0Len = 0;
+  uint32_t appMagic = 0;
+  memcpy(&seg0Len, prefix + kHeader + 4, sizeof(seg0Len));
+  memcpy(&appMagic, prefix + kHeader + kSegHeader, sizeof(appMagic));
+  if (seg0Len < kAppDescSize || seg0Len > totalSize - (kHeader + kSegHeader) || appMagic != kAppDescMagic) {
+    LOG_ERR("FW", "Invalid app desc in prefix (len=%u magic=0x%08lX)", static_cast<unsigned>(seg0Len),
+            static_cast<unsigned long>(appMagic));
+    setError("invalid firmware");
+    return false;
+  }
+  if (!file.seek(0)) {
+    setError("could not read file");
+    return false;
+  }
+
+  mbedtls_sha256_context streamSha;
+  mbedtls_sha256_init(&streamSha);
+  ScopedCleanup freeStreamSha([&]() { mbedtls_sha256_free(&streamSha); });
+  mbedtls_sha256_starts(&streamSha, 0);
+
+  const size_t payloadBytes = totalSize - kShaTrailer;
+  LOG_INF("FW", "Flashing %s (%u bytes) -> %s", path, static_cast<unsigned>(totalSize), dest->label);
   size_t pos = 0;
   size_t erased = 0;
-  while (pos < check.size) {
+  while (pos < totalSize) {
     if (pos >= erased) {
       size_t eraseLen = dest->size - pos;
       if (eraseLen > kBlk) {
@@ -331,22 +417,23 @@ bool sdUpdate::flash(const char* path) {
       }
       if (esp_partition_erase_range(dest, pos, eraseLen) != ESP_OK) {
         LOG_ERR("FW", "erase @%u failed", static_cast<unsigned>(pos));
-        file.close();
         setError("write failed");
         return false;
       }
       erased = pos + eraseLen;
     }
-    const size_t want = (check.size - pos > kChunk) ? kChunk : (check.size - pos);
-    if (!readExact(file, gBuf, want)) {
+    const size_t want = (totalSize - pos > kChunk) ? kChunk : (totalSize - pos);
+    if (!readExact(file, buf.get(), want)) {
       LOG_ERR("FW", "Short read at %u", static_cast<unsigned>(pos));
-      file.close();
       setError("could not read file");
       return false;
     }
-    if (esp_partition_write(dest, pos, gBuf, want) != ESP_OK) {
+    if (pos < payloadBytes) {
+      const size_t hashLen = (pos + want <= payloadBytes) ? want : (payloadBytes - pos);
+      mbedtls_sha256_update(&streamSha, buf.get(), hashLen);
+    }
+    if (esp_partition_write(dest, pos, buf.get(), want) != ESP_OK) {
       LOG_ERR("FW", "write @%u failed", static_cast<unsigned>(pos));
-      file.close();
       setError("write failed");
       return false;
     }
@@ -355,6 +442,34 @@ bool sdUpdate::flash(const char* path) {
     delay(1);
   }
   file.close();
+
+  uint8_t streamDigest[kShaTrailer];
+  mbedtls_sha256_finish(&streamSha, streamDigest);
+
+  // Read back the flashed partition and verify structure, checksum, trailer SHA-256,
+  // and match against the streamed bytes before switching the OTA boot slot.
+  size_t readOff = 0;
+  auto readFlash = [&](void* dst, const size_t n) -> bool {
+    if (n > totalSize - readOff) {
+      return false;
+    }
+    if (esp_partition_read(dest, readOff, dst, n) != ESP_OK) {
+      return false;
+    }
+    readOff += n;
+    return true;
+  };
+  uint8_t flashDigest[kShaTrailer];
+  const Check verified = validateImage(readFlash, totalSize, dest->size, buf.get(), "write failed", flashDigest);
+  if (!verified.ok) {
+    LOG_ERR("FW", "Flash read-back verify failed: %s", verified.error ? verified.error : "");
+    return false;
+  }
+  if (memcmp(flashDigest, streamDigest, kShaTrailer) != 0) {
+    LOG_ERR("FW", "Flash read-back SHA256 mismatch");
+    setError("write failed");
+    return false;
+  }
 
   if (!switchBoot(dest)) {
     setError("write failed");

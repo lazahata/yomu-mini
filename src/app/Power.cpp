@@ -33,6 +33,19 @@ bool isLongPowerRelease(const HalGPIO& gpio) {
   return gpio.wasReleased(HalGPIO::BTN_POWER) && gpio.getPowerButtonHeldTime() > kShortPressMs;
 }
 
+bool wasNonPowerButtonEvent(const HalGPIO& gpio) {
+  static constexpr uint8_t kOtherButtons[] = {
+      HalGPIO::BTN_BACK,  HalGPIO::BTN_CONFIRM, HalGPIO::BTN_LEFT,
+      HalGPIO::BTN_RIGHT, HalGPIO::BTN_UP,      HalGPIO::BTN_DOWN,
+  };
+  for (const uint8_t btn : kOtherButtons) {
+    if (gpio.wasPressed(btn) || gpio.wasReleased(btn)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void paintDeepSleepWhite() {
   // Physical white regardless of night mode: inversion is applied on the
   // way to the panel, so turn it off before filling 0xFF.
@@ -176,7 +189,7 @@ bool power::maybeToggleTiltLock(HalGPIO& gpio) {
     return true;
   }
 
-  if (tiltLock && (gpio.wasAnyPressed() || gpio.wasAnyReleased())) {
+  if (tiltLock && wasNonPowerButtonEvent(gpio)) {
     setTiltLock(false);
   }
   return false;

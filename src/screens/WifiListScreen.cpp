@@ -152,6 +152,9 @@ void WifiListScreen::goToFileTransfer() {
   auto transfer = makeUniqueNoThrow<FileTransferScreen>(gfx, input, pendingSsid);
   if (!transfer) {
     LOG_ERR("WIFI", "OOM: file transfer");
+    state = State::Failed;
+    autoConnecting = false;
+    requestUpdate();
     return;
   }
   push(std::move(transfer));

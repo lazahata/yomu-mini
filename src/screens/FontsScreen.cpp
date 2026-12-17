@@ -20,8 +20,9 @@
 FontsScreen::FontsScreen(Gfx& gfx, MappedInput& input) : Screen("Fonts", gfx, input) {}
 
 void FontsScreen::load() {
+  constexpr size_t kMaxEntries = 64;
   entries.clear();
-  entries.reserve(32);
+  entries.reserve(kMaxEntries);
   std::vector<std::string> files;
   files.reserve(32);
   HalFile dir = Storage.open(ReadingFont::kDir);
@@ -43,12 +44,15 @@ void FontsScreen::load() {
   dir = HalFile();
   std::sort(files.begin(), files.end());
   for (const auto& file : files) {
+    if (entries.size() >= kMaxEntries) {
+      break;
+    }
     char path[192];
     ReadingFont::makePath(path, sizeof(path), file.c_str());
     ttc::FaceEntry faces[16]{};
     const int nFaces = ttc::inspectCollection(path, faces, 16);
     if (nFaces > 1) {
-      for (int f = 0; f < nFaces && entries.size() < 64; ++f) {
+      for (int f = 0; f < nFaces && entries.size() < kMaxEntries; ++f) {
         Entry e;
         e.file = file;
         e.faceIndex = faces[f].index;
@@ -61,13 +65,13 @@ void FontsScreen::load() {
         e.label = lbl;
         entries.push_back(std::move(e));
       }
-    } else if (nFaces == 1) {
+    } else if (nFaces == 1 && entries.size() < kMaxEntries) {
       Entry e;
       e.file = file;
       e.faceIndex = faces[0].index;
       e.label = faces[0].name[0] ? std::string(faces[0].name) : file;
       entries.push_back(std::move(e));
-    } else {
+    } else if (entries.size() < kMaxEntries) {
       Entry e;
       e.file = file;
       e.label = file;
@@ -154,6 +158,7 @@ void FontsScreen::render() {
     const Entry& e = entries[static_cast<size_t>(i)];
     const bool active = strcmp(e.file.c_str(), settings.fontFile) == 0 && e.faceIndex == settings.fontFaceIndex;
     snprintf(row, sizeof(row), "%s%s", active ? "* " : "", e.label.c_str());
+    row[utf8SafeTruncateBuffer(row, static_cast<int>(strlen(row)))] = '\0';
   };
   if (cjk.loaded()) {
     const EpdFontFamily* ui = gfx.font(FONT_UI);

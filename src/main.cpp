@@ -116,26 +116,21 @@ static void appSetup() {
 
   bool recoveryFirmware = false;
   switch (wakeupReason) {
-    case HalGPIO::WakeupReason::PowerButton:
-      if (!gpio.verifyPowerButtonWakeup(800, true)) {
-        LOG_INF("MAIN", "Power press too short, sleeping");
-        sdlog::flush();
-        powerManager.startDeepSleep(gpio);
-      } else {
-        LOG_INF("MAIN", "Power wake, waiting for button release");
-        power::noteWakeHold();
-        const unsigned long settleStart = millis();
-        while (millis() - settleStart < 500) {
-          gpio.update();
-          delay(10);
-        }
-        // Side-left is GPIO0, an ESP32-S3 strap. Recovery is the side-right key.
-        if (gpio.isPressed(HalGPIO::BTN_DOWN)) {
-          recoveryFirmware = true;
-          LOG_INF("MAIN", "Recovery firmware mode (DOWN + POWER)");
-        }
+    case HalGPIO::WakeupReason::PowerButton: {
+      LOG_INF("MAIN", "Power wake, waiting for button release");
+      power::noteWakeHold();
+      const unsigned long settleStart = millis();
+      while (millis() - settleStart < 500) {
+        gpio.update();
+        delay(10);
+      }
+      // Side-left is GPIO0, an ESP32-S3 strap. Recovery is the side-right key.
+      if (gpio.isPressed(HalGPIO::BTN_DOWN)) {
+        recoveryFirmware = true;
+        LOG_INF("MAIN", "Recovery firmware mode (DOWN + POWER)");
       }
       break;
+    }
     case HalGPIO::WakeupReason::AfterUSBPower:
       LOG_INF("MAIN", "USB-power wake, sleeping");
       sdlog::flush();

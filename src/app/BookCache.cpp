@@ -86,6 +86,7 @@ unsigned clearAll() {
     return 0;
   }
   std::vector<std::string> doomed;
+  doomed.reserve(64);
   char name[HalFile::kMaxNameBytes];
   for (HalFile file = dir.openNextFile(); file; file = dir.openNextFile()) {
     if (file.isDirectory() || file.getName(name, sizeof(name)) == 0) {

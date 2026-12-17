@@ -3,22 +3,60 @@
 #include <HalStorage.h>
 #include <Logging.h>
 
+#include <cstddef>
 #include <cstring>
 
 Settings settings;
+
+namespace {
+size_t minBytesForVersion(const uint16_t ver) {
+  switch (ver) {
+    case 3:
+      return offsetof(Settings, lastBookPath) + sizeof(Settings::lastBookPath);
+    case 4:
+      return offsetof(Settings, trueSleepMinutes) + sizeof(Settings::trueSleepMinutes);
+    case 5:
+      return offsetof(Settings, clockHasBeenSynced) + sizeof(Settings::clockHasBeenSynced);
+    case 6:
+      return offsetof(Settings, clockUtcOffsetQ) + sizeof(Settings::clockUtcOffsetQ);
+    case 7:
+      return offsetof(Settings, ntpSyncMonth) + sizeof(Settings::ntpSyncMonth);
+    case 8:
+      return offsetof(Settings, fontFile) + sizeof(Settings::fontFile);
+    case 9:
+      return offsetof(Settings, reservedLanguage) + sizeof(Settings::reservedLanguage);
+    case 10:
+      return offsetof(Settings, fontFaceIndex) + sizeof(Settings::fontFaceIndex);
+    case Settings::VERSION:
+      return sizeof(Settings);
+    default:
+      return sizeof(Settings);
+  }
+}
+}  // namespace
 
 void Settings::load() {
   Settings loaded{};
   HalFile f;
   if (!Storage.openFileForRead("SET", kPath, f)) {
-    LOG_INF("SET", "No settings file, using defaults");
+    if (!Storage.openFileForRead("SET", kTmpPath, f)) {
+      LOG_INF("SET", "No settings file, using defaults");
+      return;
+    }
+    LOG_INF("SET", "Recovering settings from %s", kTmpPath);
+  }
+  const int got = f.read(reinterpret_cast<uint8_t*>(&loaded), sizeof(loaded));
+  constexpr int kHeaderBytes = static_cast<int>(offsetof(Settings, version) + sizeof(loaded.version));
+  if (got < kHeaderBytes || loaded.magic != MAGIC || loaded.version < kMinVersion || loaded.version > VERSION) {
+    LOG_ERR("SET", "Ignoring settings file (got=%d magic=0x%08lX ver=%u, need %u/0x%08lX/%u-%u)", got,
+            static_cast<unsigned long>(loaded.magic), loaded.version, static_cast<unsigned>(sizeof(loaded)),
+            static_cast<unsigned long>(MAGIC), kMinVersion, VERSION);
     return;
   }
-  const size_t n = static_cast<size_t>(f.read(reinterpret_cast<uint8_t*>(&loaded), sizeof(loaded)));
-  if (n < 10 || loaded.magic != MAGIC || loaded.version < kMinVersion || loaded.version > VERSION) {
-    LOG_ERR("SET", "Ignoring settings file (n=%u magic=0x%08lX ver=%u, need %u/0x%08lX/%u-%u)",
-            static_cast<unsigned>(n), static_cast<unsigned long>(loaded.magic), loaded.version,
-            static_cast<unsigned>(sizeof(loaded)), static_cast<unsigned long>(MAGIC), kMinVersion, VERSION);
+  const size_t minBytes = minBytesForVersion(loaded.version);
+  if (static_cast<size_t>(got) < minBytes) {
+    LOG_ERR("SET", "Truncated settings file (got=%d ver=%u, need >=%u)", got, loaded.version,
+            static_cast<unsigned>(minBytes));
     return;
   }
   if (loaded.version < 4) {
@@ -55,11 +93,20 @@ void Settings::load() {
       gyroAutoOffSeconds != 60) {
     gyroAutoOffSeconds = 60;
   }
+  if (refreshEveryNPages != 1 && refreshEveryNPages != 5 && refreshEveryNPages != 10 && refreshEveryNPages != 15 &&
+      refreshEveryNPages != 20) {
+    refreshEveryNPages = 5;
+  }
+  nightMode = nightMode ? 1 : 0;
+  tiltPageTurn = tiltPageTurn ? 1 : 0;
   if (trueSleepMinutes != kSleepNone && trueSleepMinutes != kSleep5Min && trueSleepMinutes != kSleep10Min &&
       trueSleepMinutes != kSleep15Min) {
     trueSleepMinutes = kSleep15Min;
   }
-  if (clockUtcOffsetQ > 104) {
+  if (clockHasBeenSynced > kClockTzManual) {
+    clockHasBeenSynced = kClockTzUnset;
+  }
+  if (clockUtcOffsetQ > kUtcOffsetMax) {
     clockUtcOffsetQ = 48;
   }
   if (fontEmPx != 34 && fontEmPx != 37 && fontEmPx != 40 && fontEmPx != 44 && fontEmPx != 48) {
@@ -77,13 +124,31 @@ void Settings::load() {
 void Settings::save() const {
   Storage.ensureDirectoryExists(kDir);
   HalFile f;
-  if (!Storage.openFileForWrite("SET", kPath, f)) {
-    LOG_ERR("SET", "Could not write %s", kPath);
+  if (!Storage.openFileForWrite("SET", kTmpPath, f)) {
+    LOG_ERR("SET", "Could not write %s", kTmpPath);
     return;
   }
   const size_t n = f.write(this, sizeof(*this));
+  const bool synced = (n == sizeof(*this)) && f.sync();
+  f.close();
   if (n != sizeof(*this)) {
     LOG_ERR("SET", "Short settings write (%u of %u)", static_cast<unsigned>(n), static_cast<unsigned>(sizeof(*this)));
+    Storage.remove(kTmpPath);
+    return;
+  }
+  if (!synced) {
+    LOG_ERR("SET", "Could not sync %s", kTmpPath);
+    Storage.remove(kTmpPath);
+    return;
+  }
+  if (Storage.exists(kPath) && !Storage.remove(kPath)) {
+    LOG_ERR("SET", "Could not replace %s", kPath);
+    Storage.remove(kTmpPath);
+    return;
+  }
+  if (!Storage.rename(kTmpPath, kPath)) {
+    LOG_ERR("SET", "Could not rename %s -> %s", kTmpPath, kPath);
+    Storage.remove(kTmpPath);
     return;
   }
   LOG_DBG("SET", "Saved gyroOff=%u sleep=%u refresh=%u night=%u tilt=%u last='%s'", gyroAutoOffSeconds,

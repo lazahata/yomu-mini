@@ -28,7 +28,9 @@ KeyboardScreen::KeyboardScreen(Gfx& gfx, MappedInput& input, WifiListScreen& par
       parent(parent),
       title(title ? title : ""),
       maxLength(maxLength),
-      passwordMode(passwordMode) {}
+      passwordMode(passwordMode) {
+  text.reserve(maxLength);
+}
 
 int KeyboardScreen::rowLength(int row) const {
   switch (row) {
