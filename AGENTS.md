@@ -1,11 +1,11 @@
 # yomu-mini
 
-EPUB, plain-text, and DRM-free MOBI/AZW3 reader firmware for the Xteink X4 Classic. The checkout directory is `yomu-mini`; on the device the product name is `yomu` and SD state lives in `/.yomu`.
+EPUB, plain-text, DRM-free MOBI/AZW3, and YTC reader firmware for the Xteink X4 Classic. The checkout directory is `yomu-mini`; on the device the product name is `yomu` and SD state lives in `/.yomu`.
 
 ## Device and Books
 
 - Target: Xteink X4 Classic (`env:x4c`), pure ESP-IDF 5.5 (`framework = espidf`), ESP32-S3, 16 MB flash, 8 MB octal PSRAM, 1-bit SDMMC, 800×480 landscape panel painted as 480×800 portrait in 1-bit black-and-white.
-- Supported books: `.epub`, `.txt`, and DRM-free reflowable `.mobi`, `.azw3`, and `.azw`. Leave `.xtch`, `.xtc`, encrypted books, fixed-layout books, and KFX unsupported.
+- Supported books: `.epub`, `.txt`, DRM-free reflowable `.mobi`, `.azw3`, `.azw`, and `.ytc` (v1 self-contained 1-bit books with embedded glyph dictionary, chunked glyph streams, and cropped pre-transposed bitmaps). Leave `.xtch`, `.xtc`, encrypted books, fixed-layout EPUB/MOBI books, and KFX unsupported.
 - User-facing UI strings live in `src/ui/UiText.h` and stay Japanese (CJK must fit firmware `jp_12`; Latin uses built-in Ubuntu 12). Logs stay English.
 
 ## Architecture
@@ -16,11 +16,11 @@ The reading pipeline is three stages:
 
 - `lib/ingest/` — unpack `.epub`, `.mobi`/`.azw3`/`.azw`, or `.txt` into packed `Atom` streams (`IRAF`), chapter tables, and 1-bit dithered picture sidecars (`PIC4`). Does not depend on `lib/typeset/`.
 - `lib/typeset/` — `Kinsoku` + `PageLayouter` (`Atom` → positioned `GlyphRun`s). Depends on `lib/ingest/` (`Atom.h`) only.
-- `lib/Book/` — `TypesetBook` orchestrates incremental ingest, SD-backed page indexing (`TID9`/`TIDB`), and 1-bit painting (`TypesetBookPaint.cpp`) onto `Gfx` using `lib/ReadFace/`.
+- `lib/Book/` — `TypesetBook` orchestrates incremental ingest, SD-backed page indexing (`TID9`/`TIDB`), and 1-bit painting (`TypesetBookPaint.cpp`) onto `Gfx` using `lib/ReadFace/`; `YtcBook` streams `.ytc` v1 books (embedded glyph LRU cache in `ScratchHeap`, chunked glyph streams, and raw/DEFLATE/column-XOR bitmaps via `lib/Miniz/`) directly onto `Gfx`.
 
 ## Build and Tests
 
-- Native host tests (ingest + typeset + TTC collection utils, via POSIX HAL shims in `test/port/`):
+- Native host tests (ingest + typeset + TTC collection utils + YTC, via POSIX HAL shims in `test/port/`):
   ```bash
   make test
   ```

@@ -6,6 +6,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <TypesetBook.h>
+#include <YtcBook.h>
 
 
 #include <cstdio>
@@ -18,7 +19,7 @@
 
 void HomeScreen::refreshMenu() {
   const bool hasContinue = settings.lastBookPath[0] != '\0' && Storage.exists(settings.lastBookPath) &&
-                           TypesetBook::hasBookExt(settings.lastBookPath);
+                           (TypesetBook::hasBookExt(settings.lastBookPath) || YtcBook::hasExt(settings.lastBookPath));
   itemCount = hasContinue ? 4 : 3;
   if (index >= itemCount) {
     index = 0;

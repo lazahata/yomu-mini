@@ -31,49 +31,116 @@ ReaderScreen::ReaderScreen(Gfx& gfx, MappedInput& input, const char* path) : Scr
   snprintf(bookPath, sizeof(bookPath), "%s", path ? path : "");
 }
 
-uint32_t ReaderScreen::bookPageCount() const { return book ? book->pageCount() : 0; }
+uint32_t ReaderScreen::bookPageCount() const {
+  switch (kind) {
+    case BookKind::Ytc:
+      return ytcBook ? ytcBook->pageCount() : 0;
+    case BookKind::Typeset:
+      return book ? book->pageCount() : 0;
+  }
+  return 0;
+}
+
+const char* ReaderScreen::bookTitle() const {
+  switch (kind) {
+    case BookKind::Ytc:
+      return ytcBook ? ytcBook->title() : "";
+    case BookKind::Typeset:
+      return book ? book->title() : "";
+  }
+  return "";
+}
+
+const std::vector<ts::ChapterInfo>& ReaderScreen::bookChapters() {
+  static const std::vector<ts::ChapterInfo> kEmpty;
+  switch (kind) {
+    case BookKind::Ytc:
+      return ytcBook ? ytcBook->getChapters() : kEmpty;
+    case BookKind::Typeset:
+      return book ? book->getChapters() : kEmpty;
+  }
+  return kEmpty;
+}
 
 void ReaderScreen::clampPage() {
-  if (!book || book->indexedSpan() == 0) {
-    page = 0;
-    return;
-  }
-  const uint32_t front = book->pagesBefore();
-  const uint32_t end = front + book->indexedSpan();
-  if (page >= end) {
-    page = end - 1;
-  }
-  if (page < front) {
-    page = front;
+  switch (kind) {
+    case BookKind::Ytc: {
+      const uint32_t count = bookPageCount();
+      if (count == 0) {
+        page = 0;
+      } else if (page >= count) {
+        page = count - 1;
+      }
+      return;
+    }
+    case BookKind::Typeset: {
+      if (!book || book->indexedSpan() == 0) {
+        page = 0;
+        return;
+      }
+      const uint32_t front = book->pagesBefore();
+      const uint32_t end = front + book->indexedSpan();
+      if (page >= end) {
+        page = end - 1;
+      }
+      if (page < front) {
+        page = front;
+      }
+      return;
+    }
   }
 }
 
 uint32_t ReaderScreen::viewPage() const {
-  if (!book || book->indexedSpan() == 0) {
-    return 0;
+  switch (kind) {
+    case BookKind::Ytc:
+      return page;
+    case BookKind::Typeset: {
+      if (!book || book->indexedSpan() == 0) {
+        return 0;
+      }
+      const uint32_t front = book->pagesBefore();
+      if (page < front) {
+        return 0;
+      }
+      const uint32_t local = page - front;
+      if (local >= book->indexedSpan()) {
+        return static_cast<uint32_t>(book->indexedSpan() - 1);
+      }
+      return local;
+    }
   }
-  const uint32_t front = book->pagesBefore();
-  if (page < front) {
-    return 0;
-  }
-  const uint32_t local = page - front;
-  if (local >= book->indexedSpan()) {
-    return static_cast<uint32_t>(book->indexedSpan() - 1);
-  }
-  return local;
+  return 0;
 }
 
 const char* ReaderScreen::bookError() const {
-  if (book) {
-    const char* err = book->lastError();
-    if (err && err[0] != '\0') {
-      return err;
-    }
+  switch (kind) {
+    case BookKind::Ytc:
+      if (ytcBook) {
+        const char* err = ytcBook->lastError();
+        if (err && err[0] != '\0') {
+          return err;
+        }
+      }
+      return openError;
+    case BookKind::Typeset:
+      if (book) {
+        const char* err = book->lastError();
+        if (err && err[0] != '\0') {
+          return err;
+        }
+      }
+      return openError;
   }
   return openError;
 }
 
-ReadFace* ReaderScreen::cjkFont() { return (loaded && book) ? book->cjkFont() : nullptr; }
+ReadFace* ReaderScreen::cjkFont() {
+  if (!loaded || kind != BookKind::Typeset || !book) {
+    return nullptr;
+  }
+  return book->cjkFont();
+}
 
 void ReaderScreen::loadProgress() {
   char p[64];
@@ -112,30 +179,46 @@ void ReaderScreen::saveProgress() const {
     LOG_ERR("PRG", "Could not write %s", p);
     return;
   }
-  const uint32_t atom = book ? book->atomForPage(page) : 0;
+  const uint32_t atom = (kind == BookKind::Typeset && book) ? book->atomForPage(page) : 0;
   f.write(&page, sizeof(page));
   f.write(&atom, sizeof(atom));
 }
 
 void ReaderScreen::onEnter() {
   Screen::onEnter();
-  pagesUntilFull = settings.refreshEveryNPages;
+  kind = YtcBook::hasExt(bookPath) ? BookKind::Ytc : BookKind::Typeset;
+  pagesUntilFull = (kind == BookKind::Ytc) ? 1 : settings.refreshEveryNPages;
+  lastTurnDir = 1;
   lastOpenProgressMs = 0;
   lastPaintMs = 0;
   painted = false;
   loadProgress();
   bool ok = false;
-  book = makeUniqueNoThrow<TypesetBook>();
-  if (!book) {
-    openError = "out of memory";
-    LOG_ERR("RDR", "OOM: typeset");
-  } else {
-    char fontPath[192];
-    if (!ReadingFont::activePath(fontPath, sizeof(fontPath))) {
-      fontPath[0] = '\0';
-    }
-    ok = book->open(bookPath, &ReaderScreen::onOpenProgress, this, fontPath[0] ? fontPath : nullptr, page, resumeAtom,
-                    settings.fontFaceIndex, settings.fontEmPx, settings.topMarginPx);
+  switch (kind) {
+    case BookKind::Ytc:
+      // ~3.1 KB reader state; heap-allocated so ReaderScreen stays compact on the screen stack.
+      ytcBook = makeUniqueNoThrow<YtcBook>();
+      if (!ytcBook) {
+        openError = "out of memory";
+        LOG_ERR("RDR", "OOM: ytc (%lu B)", static_cast<unsigned long>(sizeof(YtcBook)));
+      } else {
+        ok = ytcBook->open(bookPath) == ytc::Error::Ok;
+      }
+      break;
+    case BookKind::Typeset:
+      book = makeUniqueNoThrow<TypesetBook>();
+      if (!book) {
+        openError = "out of memory";
+        LOG_ERR("RDR", "OOM: typeset");
+      } else {
+        char fontPath[192];
+        if (!ReadingFont::activePath(fontPath, sizeof(fontPath))) {
+          fontPath[0] = '\0';
+        }
+        ok = book->open(bookPath, &ReaderScreen::onOpenProgress, this, fontPath[0] ? fontPath : nullptr, page,
+                        resumeAtom, settings.fontFaceIndex, settings.fontEmPx, settings.topMarginPx);
+      }
+      break;
   }
   if (!ok) {
     LOG_ERR("RDR", "Failed to open %s: %s", bookPath, bookError());
@@ -144,7 +227,7 @@ void ReaderScreen::onEnter() {
     return;
   }
   loaded = true;
-  if (book->openedPartial()) {
+  if (kind == BookKind::Typeset && book && book->openedPartial()) {
     page = book->showAt();
   } else if (page >= bookPageCount()) {
     LOG_INF("RDR", "Saved page %lu past end (%lu), clamping", static_cast<unsigned long>(page),
@@ -155,7 +238,7 @@ void ReaderScreen::onEnter() {
   snprintf(settings.lastBookPath, sizeof(settings.lastBookPath), "%s", bookPath);
   settings.save();
   LOG_INF("RDR", "Open %s page %lu/%lu '%s'", bookPath, static_cast<unsigned long>(page + 1),
-          static_cast<unsigned long>(bookPageCount()), book->title());
+          static_cast<unsigned long>(bookPageCount()), bookTitle());
   power::resetIdle();
   requestUpdate();
 }
@@ -167,6 +250,10 @@ void ReaderScreen::onExit() {
   if (book) {
     book->close();
     book.reset();
+  }
+  if (ytcBook) {
+    ytcBook->close();
+    ytcBook.reset();
   }
   halTiltSensor.clearPendingEvents();
   Screen::onExit();
@@ -192,7 +279,7 @@ void ReaderScreen::loop() {
   if (input.wasReleased(MappedInput::Button::Confirm)) {
     pagesUntilFull = 1;
     auto screen =
-        makeUniqueNoThrow<ChapterSelectionScreen>(gfx, input, *this, book->getChapters(), page, bookPageCount());
+        makeUniqueNoThrow<ChapterSelectionScreen>(gfx, input, *this, bookChapters(), page, bookPageCount());
     if (!screen) {
       LOG_ERR("RDR", "OOM: chapters");
       return;
@@ -204,68 +291,97 @@ void ReaderScreen::loop() {
   bool moved = false;
   const int delta = input.consumeReaderPageDelta();
 
-  if (delta > 0) {
-    const uint32_t count = bookPageCount();
-    const uint32_t maxForward = (count > 0 && page < count - 1) ? (count - 1) - page : 0;
-    const uint32_t step = std::min(static_cast<uint32_t>(delta), maxForward);
-    if (step > 0) {
-      const uint32_t target = page + step;
-      const uint32_t front = book->pagesBefore();
-      const uint32_t indexedEnd = front + book->indexedSpan();
-      if (target < front || target >= indexedEnd) {
-        const uint32_t atom = book->atomForPage(page);
-        const uint32_t frontBefore = book->pagesBefore();
-        lastOpenProgressMs = 0;
-        if (book->ensureGlobal(target, &ReaderScreen::onOpenProgress, this)) {
-          if (book->pagesBefore() != frontBefore) {
-            const uint32_t here = book->globalForAtom(atom);
-            page = here + step;
-          } else {
-            page = target;
-          }
-          clampPage();
+  switch (kind) {
+    case BookKind::Ytc: {
+      if (delta > 0) {
+        const uint32_t count = bookPageCount();
+        const uint32_t maxForward = (count > 0 && page < count - 1) ? (count - 1) - page : 0;
+        const uint32_t step = std::min(static_cast<uint32_t>(delta), maxForward);
+        if (step > 0) {
+          page += step;
+          lastTurnDir = 1;
           moved = true;
+        } else {
+          LOG_DBG("RDR", "Already last page");
         }
-      } else {
-        page = target;
-        moved = true;
+      } else if (delta < 0) {
+        const uint32_t step = std::min(static_cast<uint32_t>(-delta), page);
+        if (step > 0) {
+          page -= step;
+          lastTurnDir = -1;
+          moved = true;
+        } else {
+          LOG_DBG("RDR", "Already first page");
+        }
       }
-    } else {
-      LOG_DBG("RDR", "Already last page");
+      break;
     }
-  } else if (delta < 0) {
-    const bool atFront = page <= book->pagesBefore() && book->pagesBefore() > 0;
-    const uint32_t step = std::min(static_cast<uint32_t>(-delta), page);
-    if (step > 0 || atFront) {
-      const uint32_t target = step > 0 && page >= step ? page - step : 0;
-      const uint32_t front = book->pagesBefore();
-      if (target < front) {
-        const uint32_t atom = book->atomForPage(page);
-        const uint32_t frontBefore = book->pagesBefore();
-        lastOpenProgressMs = 0;
-        if (book->ensureGlobal(target, &ReaderScreen::onOpenProgress, this)) {
-          if (book->pagesBefore() != frontBefore) {
-            const uint32_t here = book->globalForAtom(atom);
-            page = here > step ? here - step : 0;
+    case BookKind::Typeset: {
+      if (delta > 0) {
+        const uint32_t count = bookPageCount();
+        const uint32_t maxForward = (count > 0 && page < count - 1) ? (count - 1) - page : 0;
+        const uint32_t step = std::min(static_cast<uint32_t>(delta), maxForward);
+        if (step > 0) {
+          const uint32_t target = page + step;
+          const uint32_t front = book->pagesBefore();
+          const uint32_t indexedEnd = front + book->indexedSpan();
+          if (target < front || target >= indexedEnd) {
+            const uint32_t atom = book->atomForPage(page);
+            const uint32_t frontBefore = book->pagesBefore();
+            lastOpenProgressMs = 0;
+            if (book->ensureGlobal(target, &ReaderScreen::onOpenProgress, this)) {
+              if (book->pagesBefore() != frontBefore) {
+                const uint32_t here = book->globalForAtom(atom);
+                page = here + step;
+              } else {
+                page = target;
+              }
+              clampPage();
+              moved = true;
+            }
           } else {
             page = target;
+            moved = true;
           }
-          clampPage();
-          moved = true;
+        } else {
+          LOG_DBG("RDR", "Already last page");
         }
-      } else {
-        page = target;
-        moved = true;
+      } else if (delta < 0) {
+        const bool atFront = page <= book->pagesBefore() && book->pagesBefore() > 0;
+        const uint32_t step = std::min(static_cast<uint32_t>(-delta), page);
+        if (step > 0 || atFront) {
+          const uint32_t target = step > 0 && page >= step ? page - step : 0;
+          const uint32_t front = book->pagesBefore();
+          if (target < front) {
+            const uint32_t atom = book->atomForPage(page);
+            const uint32_t frontBefore = book->pagesBefore();
+            lastOpenProgressMs = 0;
+            if (book->ensureGlobal(target, &ReaderScreen::onOpenProgress, this)) {
+              if (book->pagesBefore() != frontBefore) {
+                const uint32_t here = book->globalForAtom(atom);
+                page = here > step ? here - step : 0;
+              } else {
+                page = target;
+              }
+              clampPage();
+              moved = true;
+            }
+          } else {
+            page = target;
+            moved = true;
+          }
+        } else {
+          LOG_DBG("RDR", "Already first page");
+        }
       }
-    } else {
-      LOG_DBG("RDR", "Already first page");
+      break;
     }
   }
   if (moved) {
     LOG_DBG("RDR", "Page %lu/%lu", static_cast<unsigned long>(page + 1), static_cast<unsigned long>(bookPageCount()));
     saveProgress();
     requestUpdate();
-  } else if (painted && input.queuedPageDelta() == 0 && !input.isAnyPressed() && book &&
+  } else if (kind == BookKind::Typeset && painted && input.queuedPageDelta() == 0 && !input.isAnyPressed() && book &&
              millis() - lastPaintMs >= 1500) {
     HalPowerManager::Lock powerLock;
     const WdtPollHook prevHook = setWdtPollHook(&MappedInput::pollBusyTaps);
@@ -325,22 +441,25 @@ void ReaderScreen::showOpenProgress(const uint16_t done, const uint16_t total) {
 }
 
 void ReaderScreen::jumpToPage(const uint32_t targetPage) {
-  if (!loaded || !book || bookPageCount() == 0) {
+  if (!loaded || bookPageCount() == 0) {
     return;
   }
   uint32_t target = targetPage;
   if (target >= bookPageCount()) {
     target = bookPageCount() - 1;
   }
-  const uint32_t front = book->pagesBefore();
-  const uint32_t indexedEnd = front + book->indexedSpan();
-  if (target < front || target >= indexedEnd) {
-    lastOpenProgressMs = 0;
-    if (!book->ensureGlobal(target, &ReaderScreen::onOpenProgress, this)) {
-      LOG_ERR("RDR", "Page %lu not ready: %s", static_cast<unsigned long>(target + 1), bookError());
+  if (kind == BookKind::Typeset && book) {
+    const uint32_t front = book->pagesBefore();
+    const uint32_t indexedEnd = front + book->indexedSpan();
+    if (target < front || target >= indexedEnd) {
+      lastOpenProgressMs = 0;
+      if (!book->ensureGlobal(target, &ReaderScreen::onOpenProgress, this)) {
+        LOG_ERR("RDR", "Page %lu not ready: %s", static_cast<unsigned long>(target + 1), bookError());
+      }
     }
   }
   page = target;
+  lastTurnDir = 1;
   clampPage();
   pagesUntilFull = 1;
   LOG_INF("RDR", "Jumped to page %lu/%lu", static_cast<unsigned long>(page + 1),
@@ -350,7 +469,7 @@ void ReaderScreen::jumpToPage(const uint32_t targetPage) {
 }
 
 void ReaderScreen::openChapter(const uint16_t chapterIndex) {
-  if (!loaded || !book) {
+  if (!loaded || kind != BookKind::Typeset || !book) {
     return;
   }
   uint32_t target = 0;
@@ -376,7 +495,15 @@ void ReaderScreen::render() {
 
   const unsigned long blitStart = millis();
   const uint32_t local = viewPage();
-  const bool drew = book && book->drawPage(gfx, local, pagesUntilFull, settings.refreshEveryNPages);
+  bool drew = false;
+  switch (kind) {
+    case BookKind::Ytc:
+      drew = ytcBook && ytcBook->drawPage(gfx, page, pagesUntilFull, settings.refreshEveryNPages);
+      break;
+    case BookKind::Typeset:
+      drew = book && book->drawPage(gfx, local, pagesUntilFull, settings.refreshEveryNPages);
+      break;
+  }
   if (!drew) {
     LOG_ERR("RDR", "Blit page %lu failed: %s", static_cast<unsigned long>(page), bookError());
     showStatus(uiText::error(bookError()));
@@ -390,17 +517,33 @@ void ReaderScreen::render() {
     power::paintGyroOffMarker();
   }
 
-  // Skip prefetch when the user already queued a skip-ahead or back-turn
-  // during the blit; loading N+1 would delay that jump by ~146 ms.
   const int queued = input.queuedPageDelta();
-  if (queued >= 0 && queued <= 1) {
-    if (book) {
-      const WdtPollHook prevHook = setWdtPollHook(&MappedInput::pollBusyTaps);
-      book->prefetchForward(local);
-      setWdtPollHook(prevHook);
-    }
-  } else {
-    LOG_DBG("RDR", "Skip prefetch (queued delta %d)", queued);
+  switch (kind) {
+    case BookKind::Ytc:
+      if (ytcBook && queued >= -1 && queued <= 1) {
+        const int dir = (queued != 0) ? queued : lastTurnDir;
+        const WdtPollHook prevHook = setWdtPollHook(&MappedInput::pollBusyTaps);
+        if (dir > 0 && page + 1 < ytcBook->pageCount()) {
+          ytcBook->prefetchPage(page + 1, gfx.width(), gfx.height());
+        } else if (dir < 0 && page > 0) {
+          ytcBook->prefetchPage(page - 1, gfx.width(), gfx.height());
+        }
+        setWdtPollHook(prevHook);
+      } else {
+        LOG_DBG("RDR", "Skip prefetch (queued delta %d)", queued);
+      }
+      break;
+    case BookKind::Typeset:
+      // Skip prefetch when the user already queued a skip-ahead or back-turn
+      // during the blit; loading N+1 would delay that jump by ~146 ms.
+      if (book && queued >= 0 && queued <= 1) {
+        const WdtPollHook prevHook = setWdtPollHook(&MappedInput::pollBusyTaps);
+        book->prefetchForward(local);
+        setWdtPollHook(prevHook);
+      } else {
+        LOG_DBG("RDR", "Skip prefetch (queued delta %d)", queued);
+      }
+      break;
   }
   lastPaintMs = millis();
 }

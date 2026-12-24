@@ -5,7 +5,7 @@ description: "Feature-scope discipline for the yomu-mini e-reader. Use when addi
 
 # Scope Discipline
 
-The mission: typeset EPUB, plain-text, and DRM-free MOBI/AZW3 books on the Xteink X4 Classic.
+The mission: read EPUB, plain-text, DRM-free MOBI/AZW3, and YTC v1 books on the Xteink X4 Classic.
 One firmware binary. The UI is Japanese. Reading faces are user-supplied TrueType files (`.ttf`, `.otf`, `.ttc`) in `/.yomu/fonts/` rasterized on device.
 
 ## The gate
@@ -13,11 +13,11 @@ One firmware binary. The UI is Japanese. Reading faces are user-supplied TrueTyp
 Before adding a feature, screen, lib, setting, or dependency, answer in order:
 
 1. **Does it typeset or open a book the device already accepts?** In: `.epub`,
-   `.txt` (UTF-8, including light Aozora markup), and DRM-free reflowable
-   `.mobi`/`.azw3`/`.azw`. Out: `.xtch`, `.xtc`, encrypted or fixed-layout
-   books, KFX, OPDS, WebDAV, KOSync, a dictionary, theme packs, more UI
-   languages, a second reading orientation, and anything that is not reading
-   (apps, feeds, audio). If it is out, say so and stop.
+   `.txt` (UTF-8, including light Aozora markup), DRM-free reflowable
+   `.mobi`/`.azw3`/`.azw`, and `.ytc` v1. Out: `.xtch`, `.xtc`, encrypted or
+   fixed-layout EPUB/MOBI books, KFX, OPDS, WebDAV, KOSync, a dictionary, theme
+   packs, more UI languages, a second reading orientation, and anything that is
+   not reading (apps, feeds, audio). If it is out, say so and stop.
 2. **Does it materially improve focused reading?** If the benefit is
    "nice to have" or serves a different use case, it is out.
 3. **What does it cost in RAM and in the largest-free-block budget?** A feature
@@ -46,7 +46,7 @@ otherwise pick a fixed default.
 
 ## Self-review
 
-- [ ] Stays inside EPUB / UTF-8 text / DRM-free MOBI/AZW3 on the X4 Classic.
+- [ ] Stays inside EPUB / UTF-8 text / DRM-free MOBI/AZW3 / YTC v1 on the X4 Classic.
 - [ ] Stated the concrete reading benefit.
 - [ ] Named the RAM cost and why the benefit wins.
 - [ ] Checked whether an existing screen or setting already covers it.

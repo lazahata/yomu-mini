@@ -67,6 +67,8 @@ class HalFile {
   uint64_t fileSize64();
   bool seek(size_t pos);
   bool seek64(uint64_t pos);
+  bool getPos(uint64_t* position, uint32_t* cluster);
+  void setPos(uint64_t position, uint32_t cluster);
   bool probeContiguous();
   bool seekCur(int64_t offset);
   bool seekSet(size_t offset);

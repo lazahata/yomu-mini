@@ -1,6 +1,6 @@
 # yomu
 
-EPUB, plain-text, and DRM-free MOBI/AZW3 reader for the Xteink X4 Classic. This checkout is `yomu-mini`. On the device the name is yomu. Books are `.epub`, `.mobi`, `.azw3`, `.azw`, and `.txt` files on the SD card. This firmware typesets them. It does not read `.xtch` or `.xtc`.
+EPUB, plain-text, DRM-free MOBI/AZW3, and YTC reader for the Xteink X4 Classic. This checkout is `yomu-mini`. On the device the name is yomu. Books are `.epub`, `.mobi`, `.azw3`, `.azw`, `.txt`, and `.ytc` (v1 self-contained 1-bit books with an embedded glyph dictionary, chunked glyph-stream text pages, and pre-transposed bitmap image pages) files on the SD card. Reflowable books are typeset on device; `.ytc` pages are rendered directly. It does not read `.xtch` or `.xtc`.
 
 The panel is 800×480 landscape. UI and pages are 480×800 portrait. Book unpacking lives in `lib/ingest`, page layout lives in `lib/typeset`, and `lib/Book` drives both and paints 1-bit pages on the device.
 
@@ -32,7 +32,7 @@ Firmware update from SD (same idea as CrossPoint):
 - Settings → **Update firmware** → pick a `.bin` → confirm.
 - Recovery picker: hold **Down + Power** at wake (side-right + power). Side-left is GPIO0, a boot strap. Back returns to home.
 
-Reading needs an OpenType or TrueType font file. Put a `.ttf`, `.otf`, or `.ttc` in `/.yomu/fonts/` and select it. There is no built-in reading face. Both TrueType (`\0\1\0\0`/`true`) and OpenType/CFF (`OTTO`, such as Hiragino Mincho) faces are supported, including individual faces inside a `.ttc` collection (selectable in Settings → Fonts or via the Wi-Fi file transfer web UI). If a separate font file containing `gothic` or `sans` in its name is present in `/.yomu/fonts/`, it is automatically used for CSS sans/gothic runs. Horizontal Latin uses proportional advances from the face. Vertical punctuation uses the face's vertical metrics when it has them.
+Reading reflowable books needs an OpenType or TrueType font file. Put a `.ttf`, `.otf`, or `.ttc` in `/.yomu/fonts/` and select it. There is no built-in reading face. (Self-contained `.ytc` books open without a reading font.) Both TrueType (`\0\1\0\0`/`true`) and OpenType/CFF (`OTTO`, such as Hiragino Mincho) faces are supported, including individual faces inside a `.ttc` collection (selectable in Settings → Fonts or via the Wi-Fi file transfer web UI). If a separate font file containing `gothic` or `sans` in its name is present in `/.yomu/fonts/`, it is automatically used for CSS sans/gothic runs. Horizontal Latin uses proportional advances from the face. Vertical punctuation uses the face's vertical metrics when it has them.
 
 The stock Xteink updater is gone once this firmware is installed.
 

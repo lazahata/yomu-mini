@@ -11,6 +11,7 @@
 #include <ScratchHeap.h>
 #include <TypesetBook.h>
 #include <X4cPins.h>
+#include <YtcBook.h>
 #include <builtinFonts/all.h>
 #include <esp_ota_ops.h>
 #include <esp_system.h>
@@ -159,7 +160,8 @@ static void appSetup() {
   esp_ota_mark_app_valid_cancel_rollback();
 
   if (wakeupReason == HalGPIO::WakeupReason::PowerButton && settings.lastBookPath[0] != '\0' &&
-      Storage.exists(settings.lastBookPath) && TypesetBook::hasBookExt(settings.lastBookPath)) {
+      Storage.exists(settings.lastBookPath) &&
+      (TypesetBook::hasBookExt(settings.lastBookPath) || YtcBook::hasExt(settings.lastBookPath))) {
     LOG_INF("MAIN", "Resume %s", settings.lastBookPath);
     screenManager.goToReader(settings.lastBookPath);
   } else {

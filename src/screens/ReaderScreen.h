@@ -1,6 +1,7 @@
 #pragma once
 
 #include <TypesetBook.h>
+#include <YtcBook.h>
 
 #include <memory>
 #include <vector>
@@ -8,13 +9,18 @@
 #include "ui/Screen.h"
 
 class ReaderScreen final : public Screen {
+  enum class BookKind : uint8_t { Typeset, Ytc };
+
   char bookPath[256]{};
+  BookKind kind = BookKind::Typeset;
   // Heap-allocated: TypesetBook holds ~36 KB of glyph-run arrays, and
-  // BrowserScreen is still alive when the reader opens.
+  // BrowserScreen is still alive when the reader opens. Only one is active.
   std::unique_ptr<TypesetBook> book;
+  std::unique_ptr<YtcBook> ytcBook;
   uint32_t page = 0;
   uint32_t resumeAtom = 0;
   int pagesUntilFull = 0;
+  int lastTurnDir = 1;
   bool loaded = false;
   bool painted = false;
   const char* openError = "out of memory";
@@ -30,7 +36,9 @@ class ReaderScreen final : public Screen {
   void showOpenProgress(uint16_t done, uint16_t total);
   static void onOpenProgress(void* ctx, uint16_t done, uint16_t total);
   uint32_t bookPageCount() const;
+  const char* bookTitle() const;
   const char* bookError() const;
+  const std::vector<ts::ChapterInfo>& bookChapters();
 
  public:
   ReaderScreen(Gfx& gfx, MappedInput& input, const char* path);

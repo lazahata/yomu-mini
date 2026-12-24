@@ -8,6 +8,7 @@
 #include <Memory.h>
 #include <TypesetBook.h>
 #include <Utf8.h>
+#include <YtcBook.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -78,7 +79,8 @@ void BrowserScreen::load() {
       std::string row = name;
       row += '/';
       entries.push_back(std::move(row));
-    } else if (mode == Mode::Firmware ? hasExt(name, ".bin") : TypesetBook::hasBookExt(name)) {
+    } else if (mode == Mode::Firmware ? hasExt(name, ".bin")
+                                      : (TypesetBook::hasBookExt(name) || YtcBook::hasExt(name))) {
       entries.emplace_back(name);
     }
   }

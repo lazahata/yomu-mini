@@ -9,6 +9,9 @@ DEPFLAGS := -MMD -MP
 
 COMMON_INC := \
 	-Itest/port \
+	-Ilib/Book \
+	-Ilib/Memory \
+	-Ilib/ScratchHeap \
 	-Ilib/ingest/src \
 	-Ilib/typeset/src \
 	-Ilib/ReadFace \
@@ -59,7 +62,8 @@ CORE_OBJS := \
 TESTS := \
 	$(BUILD)/test_typeset \
 	$(BUILD)/test_layout \
-	$(BUILD)/test_htmlir
+	$(BUILD)/test_htmlir \
+	$(BUILD)/test_ytc
 
 .PHONY: all test clean
 
@@ -69,6 +73,7 @@ test: $(TESTS)
 	$(BUILD)/test_typeset
 	$(BUILD)/test_layout
 	$(BUILD)/test_htmlir
+	$(BUILD)/test_ytc
 
 $(BUILD)/%.o: %.cpp
 	@mkdir -p $(dir $@)
@@ -89,6 +94,13 @@ $(BUILD)/test_htmlir: $(BUILD)/test/test_htmlir.o \
 	$(BUILD)/lib/ingest/src/HtmlIR.o \
 	$(BUILD)/lib/ingest/src/FaceCss.o \
 	$(BUILD)/lib/Utf8/Utf8.o
+	$(CXX) $(CXXFLAGS) $^ -o $@
+
+$(BUILD)/test_ytc: $(BUILD)/test/test_ytc.o \
+	$(BUILD)/lib/Book/YtcBook.o \
+	$(BUILD)/lib/ScratchHeap/ScratchHeap.o \
+	$(BUILD)/lib/Miniz/miniz.o \
+	$(BUILD)/test/port/HalPosix.o
 	$(CXX) $(CXXFLAGS) $^ -o $@
 
 clean:

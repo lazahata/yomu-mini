@@ -5,6 +5,8 @@
     "ScratchHeap": "*",
     "ReadFace": "*",
     "Logging": "*",
+    "Memory": "*",
+    "Miniz": "*",
     "hal": "*",
     "ingest": "*",
     "typeset": "*",

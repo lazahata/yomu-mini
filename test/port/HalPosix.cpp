@@ -114,6 +114,13 @@ bool HalFile::seekSet(size_t offset) {
   return fseeko(fp, static_cast<off_t>(offset), SEEK_SET) == 0;
 }
 
+bool HalFile::seek64(uint64_t offset) {
+  if (!fp) {
+    return false;
+  }
+  return fseeko(fp, static_cast<off_t>(offset), SEEK_SET) == 0;
+}
+
 bool HalFile::seekCur(int64_t offset) {
   if (!fp) {
     return false;
@@ -121,7 +128,9 @@ bool HalFile::seekCur(int64_t offset) {
   return fseeko(fp, static_cast<off_t>(offset), SEEK_CUR) == 0;
 }
 
-size_t HalFile::fileSize() {
+size_t HalFile::fileSize() { return static_cast<size_t>(fileSize64()); }
+
+uint64_t HalFile::fileSize64() {
   if (!fp) {
     return 0;
   }
@@ -131,7 +140,18 @@ size_t HalFile::fileSize() {
   }
   const off_t end = ftello(fp);
   fseeko(fp, here, SEEK_SET);
-  return end < 0 ? 0 : static_cast<size_t>(end);
+  return end < 0 ? 0 : static_cast<uint64_t>(end);
+}
+
+bool HalFile::getPos(uint64_t* position, uint32_t* cluster) {
+  (void)position;
+  (void)cluster;
+  return false;
+}
+
+void HalFile::setPos(uint64_t position, uint32_t cluster) {
+  (void)cluster;
+  (void)seek64(position);
 }
 
 bool HalFile::truncate(uint64_t length) {

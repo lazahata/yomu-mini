@@ -31,8 +31,12 @@ class HalFile {
   size_t write(uint8_t b) { return write(&b, 1); }
 
   bool seekSet(size_t offset);
+  bool seek64(uint64_t offset);
   bool seekCur(int64_t offset);
   size_t fileSize();
+  uint64_t fileSize64();
+  bool getPos(uint64_t* position, uint32_t* cluster);
+  void setPos(uint64_t position, uint32_t cluster);
   bool truncate(uint64_t length);
   bool sync();
   bool probeContiguous() { return true; }
