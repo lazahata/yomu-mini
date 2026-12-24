@@ -792,6 +792,33 @@ void TypesetBook::logPaintedGlyphs(Gfx& gfx, const uint32_t pageIndex) const {
 #endif
 }
 
+bool TypesetBook::blitPage(Gfx& gfx, const uint32_t pageIndex) {
+  if (!opened) {
+    error = "closed";
+    return false;
+  }
+  if (!layoutPage(pageIndex)) {
+    return false;
+  }
+  pictureBits = nullptr;
+  scratchPic = 0;
+  if (loadedPicture != 0) {
+    const uint16_t pw = static_cast<uint16_t>(layoutOpt.width);
+    const uint16_t ph = static_cast<uint16_t>(layoutOpt.height);
+    const size_t nbytes = ts::pictureRowBytes(pw) * ph;
+    uint8_t* dst = ScratchHeap::data();
+    if (dst && ScratchHeap::size() >= nbytes && ts::pictureRead(picturePath, loadedPicture, pw, ph, dst, nbytes)) {
+      pictureBits = dst;
+      scratchPic = loadedPicture;
+    } else {
+      LOG_ERR("TS", "picture %u missing", loadedPicture);
+    }
+  }
+  paint(gfx);
+  error = "";
+  return true;
+}
+
 bool TypesetBook::drawPage(Gfx& gfx, const uint32_t pageIndex, int& pagesUntilFullRefresh,
                           const int refreshFrequency) {
   if (!opened) {

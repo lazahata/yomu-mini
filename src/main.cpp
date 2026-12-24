@@ -99,20 +99,25 @@ static void appSetup() {
   halClock.begin();
 
   const auto wakeupReason = gpio.getWakeupReason();
-  LOG_INF("MAIN", "yomu " YOMU_VERSION " board=x4c panel=%s wake=%s rst=%d bat=%u%% panic=%d",
-          x4c::displayControllerName(), wakeupName(wakeupReason), static_cast<int>(esp_reset_reason()),
-          static_cast<unsigned>(powerManager.getBatteryPercentage()), HalSystem::isRebootFromPanic() ? 1 : 0);
+  auto logBoot = [&]() {
+    LOG_INF("MAIN", "yomu " YOMU_VERSION " board=x4c panel=%s wake=%s rst=%d bat=%u%% panic=%d",
+            x4c::displayControllerName(), wakeupName(wakeupReason), static_cast<int>(esp_reset_reason()),
+            static_cast<unsigned>(powerManager.getBatteryPercentage()), HalSystem::isRebootFromPanic() ? 1 : 0);
+  };
 
   if (!Storage.begin()) {
+    logBoot();
     LOG_ERR("MAIN", "SD init failed");
     setupDisplayAndFonts();
     screenManager.showMessage(uiText::sdCardError);
     return;
   }
-  LOG_INF("MAIN", "SD ready");
+  // Dump any retained panic report before boot logs rotate the 16-line RTC ring buffer.
+  HalSystem::checkPanic();
   migrateDataDir();
   sdlog::begin();
-  HalSystem::checkPanic();
+  logBoot();
+  LOG_INF("MAIN", "SD ready");
 
   // Sample buttons on every boot reason so Recovery (side-right / BTN_DOWN)
   // works after panics, watchdog resets, software restarts, and USB boots,
@@ -176,6 +181,8 @@ static void appLoop() {
   if (power::consumeWakeRelease(gpio)) {
     return;
   }
+  const bool tiltOn = settings.tiltPageTurn != 0 && !power::tiltLocked();
+  halTiltSensor.update(tiltOn, screenManager.isReader());
   power::noteUserActivity(gpio);
   if (power::maybeSleep(gpio, settings)) {
     return;
@@ -183,8 +190,6 @@ static void appLoop() {
   if (power::maybeToggleTiltLock(gpio)) {
     return;
   }
-  const uint8_t tiltMode = power::tiltLocked() ? TiltPageTurn::TILT_OFF : settings.tiltPageTurn;
-  halTiltSensor.update(tiltMode, screenManager.isReader());
   screenManager.loop();
   sdlog::poll();
   power::idleDelay();

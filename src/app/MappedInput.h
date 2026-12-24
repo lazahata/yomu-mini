@@ -19,6 +19,10 @@ class MappedInput {
   static void installBusyWaitPoll();
   // Poll GPIO during blocking background work; returns true if any button is pressed or queued.
   static bool pollBusyTaps();
+  static bool hasPendingInput() {
+    return (pendingRightTaps | pendingLeftTaps | pendingUpTaps | pendingDownTaps | pendingConfirmTaps |
+            pendingCancelTaps) != 0;
+  }
 
   void resetPendingPageTaps();
 

@@ -55,6 +55,7 @@ class TypesetBook {
   const std::vector<ts::ChapterInfo>& getChapters();
   ReadFace* cjkFont() { return font.loaded() ? &font : nullptr; }
 
+  bool blitPage(Gfx& gfx, uint32_t pageIndex);
   bool drawPage(Gfx& gfx, uint32_t pageIndex, int& pagesUntilFullRefresh, int refreshFrequency);
   void prefetchForward(uint32_t fromPageIndex);
 

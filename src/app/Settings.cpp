@@ -38,11 +38,14 @@ void Settings::load() {
   Settings loaded{};
   HalFile f;
   if (!Storage.openFileForRead("SET", kPath, f)) {
-    if (!Storage.openFileForRead("SET", kTmpPath, f)) {
+    if (Storage.openFileForRead("SET", kBakPath, f)) {
+      LOG_INF("SET", "Recovering settings from %s", kBakPath);
+    } else if (Storage.openFileForRead("SET", kTmpPath, f)) {
+      LOG_INF("SET", "Recovering settings from %s", kTmpPath);
+    } else {
       LOG_INF("SET", "No settings file, using defaults");
       return;
     }
-    LOG_INF("SET", "Recovering settings from %s", kTmpPath);
   }
   const int got = f.read(reinterpret_cast<uint8_t*>(&loaded), sizeof(loaded));
   constexpr int kHeaderBytes = static_cast<int>(offsetof(Settings, version) + sizeof(loaded.version));
@@ -140,15 +143,27 @@ void Settings::save() const {
     Storage.remove(kTmpPath);
     return;
   }
-  if (Storage.exists(kPath) && !Storage.remove(kPath)) {
-    LOG_ERR("SET", "Could not replace %s", kPath);
-    Storage.remove(kTmpPath);
-    return;
+  bool backedUp = false;
+  if (Storage.exists(kPath)) {
+    Storage.remove(kBakPath);
+    if (Storage.rename(kPath, kBakPath)) {
+      backedUp = true;
+    } else if (!Storage.remove(kPath)) {
+      LOG_ERR("SET", "Could not replace %s", kPath);
+      Storage.remove(kTmpPath);
+      return;
+    }
   }
   if (!Storage.rename(kTmpPath, kPath)) {
     LOG_ERR("SET", "Could not rename %s -> %s", kTmpPath, kPath);
     Storage.remove(kTmpPath);
+    if (backedUp) {
+      Storage.rename(kBakPath, kPath);
+    }
     return;
+  }
+  if (backedUp) {
+    Storage.remove(kBakPath);
   }
   LOG_DBG("SET", "Saved gyroOff=%u sleep=%u refresh=%u night=%u tilt=%u last='%s'", gyroAutoOffSeconds,
           trueSleepMinutes, refreshEveryNPages, nightMode, tiltPageTurn, lastBookPath);

@@ -1,27 +1,29 @@
 #include "screens/ReaderScreen.h"
 
 #include <Gfx.h>
+#include <HalDisplay.h>
 #include <HalPowerManager.h>
 #include <HalStorage.h>
+#include <HalTiltSensor.h>
 #include <HalTime.h>
 #include <Logging.h>
 #include <Memory.h>
 
-#include <cstdio>
-
 #include <algorithm>
-
-#include <HalTiltSensor.h>
+#include <cstdio>
+#include <cstring>
 
 #include "app/BookCache.h"
 #include "app/Power.h"
 #include "app/ReadingFont.h"
 #include "app/Settings.h"
+#include "screens/ChapterSelectionScreen.h"
 #include "ui/UiText.h"
 #include "ui/fontIds.h"
-#include "screens/ChapterSelectionScreen.h"
 
 namespace {
+constexpr unsigned long kProgressSaveDelayMs = 1500;
+
 void progressPath(char* out, size_t outSize, const char* bookPath) {
   snprintf(out, outSize, "%s/p_%08lx.bin", Settings::kDir, static_cast<unsigned long>(BookCache::key(bookPath)));
 }
@@ -184,14 +186,32 @@ void ReaderScreen::saveProgress() const {
   f.write(&atom, sizeof(atom));
 }
 
-void ReaderScreen::onEnter() {
-  Screen::onEnter();
+void ReaderScreen::flushProgress() {
+  if (!loaded || !progressDirty) {
+    return;
+  }
+  HalPowerManager::Lock powerLock;
+  saveProgress();
+  progressDirty = false;
+}
+
+bool ReaderScreen::tryOpen() {
+  if (book) {
+    book->close();
+    book.reset();
+  }
+  if (ytcBook) {
+    ytcBook->close();
+    ytcBook.reset();
+  }
   kind = YtcBook::hasExt(bookPath) ? BookKind::Ytc : BookKind::Typeset;
   pagesUntilFull = (kind == BookKind::Ytc) ? 1 : settings.refreshEveryNPages;
   lastTurnDir = 1;
   lastOpenProgressMs = 0;
   lastPaintMs = 0;
   painted = false;
+  pageFailed = false;
+  progressDirty = false;
   loadProgress();
   bool ok = false;
   switch (kind) {
@@ -223,8 +243,7 @@ void ReaderScreen::onEnter() {
   if (!ok) {
     LOG_ERR("RDR", "Failed to open %s: %s", bookPath, bookError());
     loaded = false;
-    requestUpdate();
-    return;
+    return false;
   }
   loaded = true;
   if (kind == BookKind::Typeset && book && book->openedPartial()) {
@@ -235,18 +254,25 @@ void ReaderScreen::onEnter() {
     page = bookPageCount() > 0 ? bookPageCount() - 1 : 0;
   }
   clampPage();
-  snprintf(settings.lastBookPath, sizeof(settings.lastBookPath), "%s", bookPath);
-  settings.save();
+  if (strcmp(settings.lastBookPath, bookPath) != 0) {
+    snprintf(settings.lastBookPath, sizeof(settings.lastBookPath), "%s", bookPath);
+    settings.save();
+  }
   LOG_INF("RDR", "Open %s page %lu/%lu '%s'", bookPath, static_cast<unsigned long>(page + 1),
           static_cast<unsigned long>(bookPageCount()), bookTitle());
   power::resetIdle();
+  return true;
+}
+
+void ReaderScreen::onEnter() {
+  Screen::onEnter();
+  tryOpen();
   requestUpdate();
 }
 
 void ReaderScreen::onExit() {
-  if (loaded) {
-    saveProgress();
-  }
+  flushProgress();
+  painted = false;
   if (book) {
     book->close();
     book.reset();
@@ -261,22 +287,39 @@ void ReaderScreen::onExit() {
 
 void ReaderScreen::onResume() {
   pagesUntilFull = 1;
+  painted = false;
   lastPaintMs = millis();
 }
 
+void ReaderScreen::onBeforeSleep() { flushProgress(); }
+
 void ReaderScreen::loop() {
   if (!loaded) {
-    if (input.wasReleased(MappedInput::Button::Back) || input.wasReleased(MappedInput::Button::Confirm)) {
+    (void)input.consumeReaderPageDelta();
+    if (input.wasReleased(MappedInput::Button::Back)) {
       finish();
+    } else if (input.wasReleased(MappedInput::Button::Confirm)) {
+      tryOpen();
+      requestUpdate();
     }
     return;
   }
 
-  if (input.wasReleased(MappedInput::Button::Back)) {
+  if (pageFailed) {
+    if (input.wasReleased(MappedInput::Button::Back)) {
+      finish();
+      return;
+    }
+    if (input.wasReleased(MappedInput::Button::Confirm)) {
+      pageFailed = false;
+      requestUpdate();
+      return;
+    }
+  } else if (input.wasReleased(MappedInput::Button::Back)) {
     finish();
     return;
-  }
-  if (input.wasReleased(MappedInput::Button::Confirm)) {
+  } else if (input.wasReleased(MappedInput::Button::Confirm)) {
+    flushProgress();
     pagesUntilFull = 1;
     auto screen =
         makeUniqueNoThrow<ChapterSelectionScreen>(gfx, input, *this, bookChapters(), page, bookPageCount());
@@ -378,25 +421,36 @@ void ReaderScreen::loop() {
     }
   }
   if (moved) {
+    pageFailed = false;
+    progressDirty = true;
+    progressDirtyAt = millis();
     LOG_DBG("RDR", "Page %lu/%lu", static_cast<unsigned long>(page + 1), static_cast<unsigned long>(bookPageCount()));
-    saveProgress();
     requestUpdate();
-  } else if (kind == BookKind::Typeset && painted && input.queuedPageDelta() == 0 && !input.isAnyPressed() && book &&
-             millis() - lastPaintMs >= 1500) {
-    HalPowerManager::Lock powerLock;
-    const WdtPollHook prevHook = setWdtPollHook(&MappedInput::pollBusyTaps);
-    book->extendAhead(page, TypesetBook::kExtendAhead);
-    setWdtPollHook(prevHook);
+  } else {
+    if (progressDirty && (millis() - progressDirtyAt) >= kProgressSaveDelayMs) {
+      flushProgress();
+    }
+    if (kind == BookKind::Typeset && painted && input.queuedPageDelta() == 0 && !input.isAnyPressed() && book &&
+        millis() - lastPaintMs >= 1500) {
+      HalPowerManager::Lock powerLock;
+      const WdtPollHook prevHook = setWdtPollHook(&MappedInput::pollBusyTaps);
+      book->extendAhead(page, TypesetBook::kExtendAhead);
+      setWdtPollHook(prevHook);
+    }
   }
 }
 
-void ReaderScreen::showStatus(const char* title, const char* detail) {
+void ReaderScreen::showStatus(const char* title, const char* detail, const char* hint) {
   gfx.clear(false);
-  gfx.drawCenteredText(FONT_UI_BOLD, gfx.height() / 2 - 20, title);
+  gfx.drawCenteredText(FONT_UI_BOLD, gfx.height() / 2 - 28, title);
   if (detail && detail[0] != '\0') {
-    gfx.drawCenteredText(FONT_UI, gfx.height() / 2 + 10, detail);
+    gfx.drawCenteredText(FONT_UI, gfx.height() / 2 + 4, detail);
+  }
+  if (hint && hint[0] != '\0') {
+    gfx.drawCenteredText(FONT_UI, gfx.height() / 2 + 36, hint);
   }
   gfx.present(HalDisplay::HALF_REFRESH);
+  pagesUntilFull = 1;
 }
 
 void ReaderScreen::onOpenProgress(void* ctx, const uint16_t done, const uint16_t total) {
@@ -460,11 +514,13 @@ void ReaderScreen::jumpToPage(const uint32_t targetPage) {
   }
   page = target;
   lastTurnDir = 1;
+  pageFailed = false;
   clampPage();
   pagesUntilFull = 1;
+  progressDirty = true;
+  progressDirtyAt = millis();
   LOG_INF("RDR", "Jumped to page %lu/%lu", static_cast<unsigned long>(page + 1),
           static_cast<unsigned long>(bookPageCount()));
-  saveProgress();
   requestUpdate();
 }
 
@@ -479,44 +535,17 @@ void ReaderScreen::openChapter(const uint16_t chapterIndex) {
     return;
   }
   page = target;
+  pageFailed = false;
   clampPage();
   pagesUntilFull = 1;
+  progressDirty = true;
+  progressDirtyAt = millis();
   LOG_INF("RDR", "Chapter %u page %lu/%lu", static_cast<unsigned>(chapterIndex), static_cast<unsigned long>(page + 1),
           static_cast<unsigned long>(bookPageCount()));
-  saveProgress();
   requestUpdate();
 }
 
-void ReaderScreen::render() {
-  if (!loaded) {
-    showStatus(uiText::couldNotOpenBook, uiText::error(bookError()));
-    return;
-  }
-
-  const unsigned long blitStart = millis();
-  const uint32_t local = viewPage();
-  bool drew = false;
-  switch (kind) {
-    case BookKind::Ytc:
-      drew = ytcBook && ytcBook->drawPage(gfx, page, pagesUntilFull, settings.refreshEveryNPages);
-      break;
-    case BookKind::Typeset:
-      drew = book && book->drawPage(gfx, local, pagesUntilFull, settings.refreshEveryNPages);
-      break;
-  }
-  if (!drew) {
-    LOG_ERR("RDR", "Blit page %lu failed: %s", static_cast<unsigned long>(page), bookError());
-    showStatus(uiText::error(bookError()));
-    return;
-  }
-  painted = true;
-  const unsigned long blitMs = millis() - blitStart;
-  LOG_DBG("RDR", "Blit page %lu/%lu %lums", static_cast<unsigned long>(page + 1),
-          static_cast<unsigned long>(bookPageCount()), blitMs);
-  if (power::tiltLocked()) {
-    power::paintGyroOffMarker();
-  }
-
+void ReaderScreen::prefetchNext(const uint32_t localPage) {
   const int queued = input.queuedPageDelta();
   switch (kind) {
     case BookKind::Ytc:
@@ -535,15 +564,74 @@ void ReaderScreen::render() {
       break;
     case BookKind::Typeset:
       // Skip prefetch when the user already queued a skip-ahead or back-turn
-      // during the blit; loading N+1 would delay that jump by ~146 ms.
+      // during the blit; loading N+1 would delay that jump.
       if (book && queued >= 0 && queued <= 1) {
         const WdtPollHook prevHook = setWdtPollHook(&MappedInput::pollBusyTaps);
-        book->prefetchForward(local);
+        book->prefetchForward(localPage);
         setWdtPollHook(prevHook);
       } else {
         LOG_DBG("RDR", "Skip prefetch (queued delta %d)", queued);
       }
       break;
+  }
+}
+
+void ReaderScreen::render() {
+  if (!loaded) {
+    painted = false;
+    showStatus(uiText::couldNotOpenBook, uiText::error(bookError()), uiText::confirmRetry);
+    return;
+  }
+  if (pageFailed) {
+    painted = false;
+    showStatus(uiText::couldNotReadFile, uiText::error(bookError()), uiText::confirmRetry);
+    return;
+  }
+
+  const unsigned long blitStart = millis();
+  const uint32_t local = viewPage();
+
+  // Overlap next-page SD/layout/glyph prefetch while the panel drives its refresh.
+  struct PrefetchCtx {
+    ReaderScreen* self;
+    uint32_t localPage;
+    bool ran;
+  };
+  PrefetchCtx prefetchCtx{this, local, false};
+  display.setBusyWaitWork(
+      [](void* raw) {
+        auto* ctx = static_cast<PrefetchCtx*>(raw);
+        ctx->ran = true;
+        ctx->self->prefetchNext(ctx->localPage);
+      },
+      &prefetchCtx);
+
+  bool drew = false;
+  switch (kind) {
+    case BookKind::Ytc:
+      drew = ytcBook && ytcBook->drawPage(gfx, page, pagesUntilFull, settings.refreshEveryNPages);
+      break;
+    case BookKind::Typeset:
+      drew = book && book->drawPage(gfx, local, pagesUntilFull, settings.refreshEveryNPages);
+      break;
+  }
+  display.setBusyWaitWork(nullptr, nullptr);
+  if (!drew) {
+    LOG_ERR("RDR", "Blit page %lu failed: %s", static_cast<unsigned long>(page), bookError());
+    painted = false;
+    pageFailed = true;
+    showStatus(uiText::couldNotReadFile, uiText::error(bookError()), uiText::confirmRetry);
+    return;
+  }
+  painted = true;
+  const unsigned long blitMs = millis() - blitStart;
+  LOG_DBG("RDR", "Blit page %lu/%lu %lums", static_cast<unsigned long>(page + 1),
+          static_cast<unsigned long>(bookPageCount()), blitMs);
+  if (power::tiltLocked()) {
+    power::paintGyroOffMarker();
+  }
+  if (!prefetchCtx.ran) {
+    prefetchNext(local);
   }
   lastPaintMs = millis();
 }

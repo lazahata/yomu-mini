@@ -23,16 +23,22 @@ class ReaderScreen final : public Screen {
   int lastTurnDir = 1;
   bool loaded = false;
   bool painted = false;
+  bool pageFailed = false;
+  bool progressDirty = false;
+  unsigned long progressDirtyAt = 0;
   const char* openError = "out of memory";
 
   unsigned long lastOpenProgressMs = 0;
   unsigned long lastPaintMs = 0;
 
+  bool tryOpen();
   void loadProgress();
   void saveProgress() const;
+  void flushProgress();
+  void prefetchNext(uint32_t localPage);
   void clampPage();
   uint32_t viewPage() const;
-  void showStatus(const char* title, const char* detail = nullptr);
+  void showStatus(const char* title, const char* detail = nullptr, const char* hint = nullptr);
   void showOpenProgress(uint16_t done, uint16_t total);
   static void onOpenProgress(void* ctx, uint16_t done, uint16_t total);
   uint32_t bookPageCount() const;
@@ -45,9 +51,11 @@ class ReaderScreen final : public Screen {
   void onEnter() override;
   void onExit() override;
   void onResume() override;
+  void onBeforeSleep() override;
   void loop() override;
   void render() override;
   bool isReader() const override { return true; }
+  bool isShowingReaderPage() const override { return loaded && !pageFailed && painted; }
 
   void jumpToPage(uint32_t targetPage);
   void openChapter(uint16_t chapterIndex);

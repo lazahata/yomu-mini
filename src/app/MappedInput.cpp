@@ -117,7 +117,7 @@ int MappedInput::consumeReaderPageDelta() {
     --delta;
   }
   // Flick gesture pages forward only, regardless of flick direction.
-  if (settings.tiltPageTurn && (halTiltSensor.wasTiltedForward() || halTiltSensor.wasTiltedBack())) {
+  if (settings.tiltPageTurn && halTiltSensor.consumeFlick()) {
     ++delta;
   }
   delta += static_cast<int>(consumePending(pendingRightTaps));
