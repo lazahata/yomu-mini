@@ -16,7 +16,7 @@ The reading pipeline is three stages:
 
 - `lib/ingest/` — unpack `.epub`, `.mobi`/`.azw3`/`.azw`, or `.txt` into packed `Atom` streams (`IRAF`), chapter tables, and 1-bit dithered picture sidecars (`PIC4`). Does not depend on `lib/typeset/`.
 - `lib/typeset/` — `Kinsoku` + `PageLayouter` (`Atom` → positioned `GlyphRun`s). Depends on `lib/ingest/` (`Atom.h`) only.
-- `lib/Book/` — `TypesetBook` orchestrates incremental ingest, SD-backed page indexing (`TID9`/`TIDB`), and 1-bit painting (`TypesetBookPaint.cpp`) onto `Gfx` using `lib/ReadFace/`; `YtcBook` streams `.ytc` v1 books (embedded glyph LRU cache in `ScratchHeap`, chunked glyph streams, and raw/DEFLATE/column-XOR bitmaps via `lib/Miniz/`) directly onto `Gfx`.
+- `lib/Book/` — `TypesetBook` orchestrates incremental ingest, SD-backed page indexing (`TID9`/`TIDB`), and 1-bit painting (`TypesetBookPaint.cpp`) onto `Gfx` using `lib/ReadFace/`; `YtcBook` streams `.ytc` v1 books (dedicated LRU glyph cache, `ScratchHeap`-backed prefetched page buffer, chunked glyph streams, and raw/DEFLATE/column-XOR bitmaps via `lib/Miniz/`) directly onto `Gfx`.
 
 ## Build and Tests
 

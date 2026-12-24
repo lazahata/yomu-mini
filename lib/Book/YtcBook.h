@@ -14,8 +14,9 @@ class Gfx;
 
 // Streaming YTC v1 reader (embedded glyph dictionary + chunked glyph streams
 // for text pages, and cropped pre-transposed 1-bit bitmaps for image pages).
-// Borrows ScratchHeap for the 48 KB glyph LRU cache / decoded bitmap scratch
-// so opening a YTC book does not allocate a second full-screen buffer in DRAM.
+// Uses a dedicated pageBuffer (borrowing ScratchHeap in PSRAM when available)
+// for pre-rendered text frames / decoded bitmaps, kept separate from the
+// dedicated LRU glyphCacheBuffer so bitmap pages do not evict cached glyphs.
 class YtcBook {
  public:
   YtcBook() = default;
@@ -47,15 +48,15 @@ class YtcBook {
   // Decodes and blits pageIndex into gfx's framebuffer without presenting.
   bool blitPage(Gfx& gfx, uint32_t pageIndex);
 
-  // Best-effort prefetch of targetPage (warms glyph chunk + LRU cache for text
-  // pages, or decodes bitmap into pageBuffer for image pages) without touching
-  // gfx's framebuffer.
+  // Best-effort prefetch of targetPage into pageBuffer (warms glyph chunk + LRU
+  // cache and pre-renders text pages, or decodes bitmaps for image pages) without
+  // touching gfx's framebuffer.
   void prefetchPage(uint32_t targetPage, int maxWidth = 0, int maxHeight = 0);
 
  private:
-  enum class CacheMode : uint8_t {
-    None = 0,
-    Glyph,
+  enum class PageBufferKind : uint8_t {
+    Empty = 0,
+    RenderedFrame,
     Bitmap,
   };
 
@@ -77,7 +78,7 @@ class YtcBook {
   static constexpr uint16_t kCacheHashSize = 512;
   static constexpr uint16_t kMaxCacheSlots = 384;
   static constexpr uint16_t kEmptySlot = 0xFFFFu;
-  static constexpr size_t kGlyphCacheBytes = 49152;  // 48 KB (matches ScratchHeap for 480x800)
+  static constexpr size_t kGlyphCacheBytes = 53248;  // 52 KB dedicated LRU glyph cache (PSRAM on X4C)
 
   char filepath[256]{};
   char bookTitle[128]{};
@@ -91,13 +92,19 @@ class YtcBook {
   bool chaptersLoaded = false;
   bool chaptersBroken = false;
 
-  // Page scratch buffer: doubles as LRU glyph cache (text pages) or decoded
-  // bitmap scratch (image pages). Normally borrows ScratchHeap::data() (PSRAM);
-  // falls back to ownedPageBuf only when ScratchHeap is unreserved (host tests).
+  // Dedicated decoded/pre-rendered page buffer: holds a panel-order 1-bit frame
+  // for prefetched text pages, or a decoded bitmap for Bitmap* pages. Normally
+  // borrows ScratchHeap::data() (PSRAM); falls back to ownedPageBuf when
+  // ScratchHeap is unreserved (host tests).
   uint8_t* pageBuffer = nullptr;
   size_t pageBufferCapacity = 0;
   std::unique_ptr<uint8_t[]> ownedPageBuf;
   size_t ownedPageBufCap = 0;
+
+  // Dedicated 52 KB LRU glyph cache (hash table + slots + byte arena), kept
+  // separate from pageBuffer so bitmap pages never evict cached glyphs.
+  std::unique_ptr<uint8_t[]> glyphCacheBuffer;
+  size_t glyphCacheCapacity = 0;
 
   // Lazily allocated on first use and reused across pages until close():
   //   chunkBuffer: 8 KB uncompressed glyph-stream chunk
@@ -109,13 +116,18 @@ class YtcBook {
   std::unique_ptr<uint8_t[]> inflateBuffer;
   std::unique_ptr<void, InflateStateDeleter> inflateState;
 
-  CacheMode cacheMode = CacheMode::None;
+  PageBufferKind pageBufferKind = PageBufferKind::Empty;
+  uint32_t loadedPageIndex = 0xFFFFFFFFu;
+  uint16_t renderedFrameWidth = 0;
+  uint16_t renderedFrameHeight = 0;
+  uint16_t renderedFrameStride = 0;
+  ytc::BitmapRect loadedBitmapRect{};
+
+  bool glyphCacheInitialized = false;
   uint32_t loadedChunkOffset = 0;
   uint16_t loadedChunkRawSize = 0;
   uint32_t loadedGlyphBlock = 0xFFFFFFFFu;
   uint16_t loadedGlyphBlockRawSize = 0;
-  uint32_t loadedBitmapPageIndex = 0xFFFFFFFFu;
-  ytc::BitmapRect loadedBitmapRect{};
   uint16_t cacheSlotCount = 0;
   uint32_t cacheArenaUsed = 0;
   uint32_t cacheClock = 0;
@@ -151,6 +163,7 @@ class YtcBook {
 
   void resetCache();
   bool ensurePageBuffer(size_t needed);
+  bool ensureGlyphCacheBuffer();
   bool ensureChunkBuffer();
   bool ensureGlyphBlockBuffer();
   bool ensureInflateScratch();
@@ -168,7 +181,7 @@ class YtcBook {
   bool ensureGlyphBlockWindow(uint16_t blockIndex);
   ytc::Error readGlyphBlockEntry(uint16_t blockIndex, ytc::GlyphBlockEntry& entry);
 
-  // Glyph LRU cache helpers (all live inside pageBuffer).
+  // Glyph LRU cache helpers (all live inside glyphCacheBuffer).
   uint16_t* cacheHashTable() const;
   GlyphCacheSlot* cacheSlots() const;
   uint8_t* cacheArena() const;
@@ -186,8 +199,10 @@ class YtcBook {
                              uint32_t pinnedStamp);
   ytc::Error warmGlyphPage(const ytc::PageInfo& page, const uint8_t*& streamOut, size_t& streamLenOut,
                            bool& hadCacheMiss);
-  ytc::Error renderGlyphStream(Gfx& gfx, const uint8_t* stream, size_t streamLen, int pageOx, int pageOy);
-  ytc::Error blitUncachedGlyph(Gfx& gfx, uint16_t glyphId, int x, int y);
+  ytc::Error renderGlyphStream(uint8_t* fb, uint16_t stride, int logicalWidth, int logicalHeight,
+                               const uint8_t* stream, size_t streamLen, int pageOx, int pageOy);
+  ytc::Error blitUncachedGlyph(uint8_t* fb, uint16_t stride, int logicalWidth, int logicalHeight, uint16_t glyphId,
+                               int x, int y);
 
   ytc::Error loadBitmapPage(uint32_t pageIndex, const ytc::PageInfo& page);
   bool blitPageInternal(Gfx& gfx, uint32_t pageIndex, bool& prefetched, unsigned long& blitMs);

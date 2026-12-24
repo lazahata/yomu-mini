@@ -261,6 +261,73 @@ void blitBitmapPanelOrder(uint8_t* fb, const uint16_t stride, const int logicalW
   }
 }
 
+// Fills a portrait rectangle directly into an X4 Classic 90°-CW panel-order
+// framebuffer (phyX = y, phyY = logicalWidth - 1 - x).
+void fillRectPanelOrder(uint8_t* fb, const uint16_t stride, const int logicalWidth, const int logicalHeight, int x,
+                        int y, int w, int h, const bool black) {
+  if (!fb || w <= 0 || h <= 0) {
+    return;
+  }
+  if (x < 0) {
+    w += x;
+    x = 0;
+  }
+  if (y < 0) {
+    h += y;
+    y = 0;
+  }
+  if (x + w > logicalWidth) {
+    w = logicalWidth - x;
+  }
+  if (y + h > logicalHeight) {
+    h = logicalHeight - y;
+  }
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+
+  const int firstBit = y;
+  const int lastBit = y + h - 1;
+  const size_t firstByte = static_cast<size_t>(firstBit >> 3);
+  const size_t lastByte = static_cast<size_t>(lastBit >> 3);
+  const uint8_t firstMask = static_cast<uint8_t>(0xFFu >> (firstBit & 7));
+  const uint8_t lastMask = static_cast<uint8_t>(0xFFu << (7 - (lastBit & 7)));
+
+  uint8_t* row = fb + static_cast<size_t>(logicalWidth - x - w) * stride;
+  if (firstByte == lastByte) {
+    const uint8_t mask = static_cast<uint8_t>(firstMask & lastMask);
+    const uint8_t clearMask = static_cast<uint8_t>(~mask);
+    for (int r = 0; r < w; ++r, row += stride) {
+      if (black) {
+        row[firstByte] &= clearMask;
+      } else {
+        row[firstByte] |= mask;
+      }
+    }
+    return;
+  }
+
+  const size_t midCount = lastByte - firstByte - 1;
+  const uint8_t fillVal = black ? 0x00 : 0xFF;
+  const uint8_t clearFirst = static_cast<uint8_t>(~firstMask);
+  const uint8_t clearLast = static_cast<uint8_t>(~lastMask);
+  for (int r = 0; r < w; ++r, row += stride) {
+    if (black) {
+      row[firstByte] &= clearFirst;
+      if (midCount > 0) {
+        memset(row + firstByte + 1, fillVal, midCount);
+      }
+      row[lastByte] &= clearLast;
+    } else {
+      row[firstByte] |= firstMask;
+      if (midCount > 0) {
+        memset(row + firstByte + 1, fillVal, midCount);
+      }
+      row[lastByte] |= lastMask;
+    }
+  }
+}
+
 uint16_t hashGlyphId(const uint16_t glyphId) {
   return static_cast<uint16_t>((static_cast<uint32_t>(glyphId) * 40503u) >> 7) & 0x1FFu;
 }
@@ -290,13 +357,17 @@ bool containsU16(const uint16_t* arr, const size_t count, const uint16_t val) {
 YtcBook::~YtcBook() { close(); }
 
 void YtcBook::resetCache() {
-  cacheMode = CacheMode::None;
+  pageBufferKind = PageBufferKind::Empty;
+  loadedPageIndex = 0xFFFFFFFFu;
+  renderedFrameWidth = 0;
+  renderedFrameHeight = 0;
+  renderedFrameStride = 0;
+  loadedBitmapRect = {};
+  glyphCacheInitialized = false;
   loadedChunkOffset = 0;
   loadedChunkRawSize = 0;
   loadedGlyphBlock = 0xFFFFFFFFu;
   loadedGlyphBlockRawSize = 0;
-  loadedBitmapPageIndex = 0xFFFFFFFFu;
-  loadedBitmapRect = {};
   cacheSlotCount = 0;
   cacheArenaUsed = 0;
   cacheClock = 0;
@@ -310,8 +381,8 @@ bool YtcBook::ensurePageBuffer(const size_t needed) {
     if (pageBuffer != shared || pageBufferCapacity != ScratchHeap::size()) {
       pageBuffer = shared;
       pageBufferCapacity = ScratchHeap::size();
-      cacheMode = CacheMode::None;
-      loadedBitmapPageIndex = 0xFFFFFFFFu;
+      pageBufferKind = PageBufferKind::Empty;
+      loadedPageIndex = 0xFFFFFFFFu;
     }
     return true;
   }
@@ -319,8 +390,8 @@ bool YtcBook::ensurePageBuffer(const size_t needed) {
     if (pageBuffer != ownedPageBuf.get() || pageBufferCapacity != ownedPageBufCap) {
       pageBuffer = ownedPageBuf.get();
       pageBufferCapacity = ownedPageBufCap;
-      cacheMode = CacheMode::None;
-      loadedBitmapPageIndex = 0xFFFFFFFFu;
+      pageBufferKind = PageBufferKind::Empty;
+      loadedPageIndex = 0xFFFFFFFFu;
     }
     return true;
   }
@@ -335,8 +406,24 @@ bool YtcBook::ensurePageBuffer(const size_t needed) {
   ownedPageBufCap = newCap;
   pageBuffer = ownedPageBuf.get();
   pageBufferCapacity = ownedPageBufCap;
-  cacheMode = CacheMode::None;
-  loadedBitmapPageIndex = 0xFFFFFFFFu;
+  pageBufferKind = PageBufferKind::Empty;
+  loadedPageIndex = 0xFFFFFFFFu;
+  return true;
+}
+
+bool YtcBook::ensureGlyphCacheBuffer() {
+  if (glyphCacheBuffer && glyphCacheCapacity >= kGlyphCacheBytes) {
+    return true;
+  }
+  // 52 KB dedicated LRU glyph cache (PSRAM on X4C); freed on close().
+  auto next = makeUniqueNoThrow<uint8_t[]>(kGlyphCacheBytes);
+  if (!next) {
+    LOG_ERR("YTC", "OOM allocating glyph cache (%lu B)", static_cast<unsigned long>(kGlyphCacheBytes));
+    return false;
+  }
+  glyphCacheBuffer = std::move(next);
+  glyphCacheCapacity = kGlyphCacheBytes;
+  glyphCacheInitialized = false;
   return true;
 }
 
@@ -399,6 +486,8 @@ void YtcBook::close() {
   pageBufferCapacity = 0;
   ownedPageBuf.reset();
   ownedPageBufCap = 0;
+  glyphCacheBuffer.reset();
+  glyphCacheCapacity = 0;
   chunkBuffer.reset();
   glyphBlockBuffer.reset();
   inflateBuffer.reset();
@@ -752,33 +841,33 @@ ytc::Error YtcBook::readGlyphBlockEntry(const uint16_t blockIndex, ytc::GlyphBlo
 }
 
 // -----------------------------------------------------------------------------
-// LRU glyph cache laid out inside pageBuffer:
+// LRU glyph cache laid out inside glyphCacheBuffer:
 //   [0 .. 1023]:      uint16_t hashTable[512]
 //   [1024 .. 5631]:   GlyphCacheSlot slots[384]
 //   [5632 .. cap-1]:  packed glyph ink-mask byte arena
 // -----------------------------------------------------------------------------
 
-uint16_t* YtcBook::cacheHashTable() const { return reinterpret_cast<uint16_t*>(pageBuffer); }
+uint16_t* YtcBook::cacheHashTable() const { return reinterpret_cast<uint16_t*>(glyphCacheBuffer.get()); }
 
 YtcBook::GlyphCacheSlot* YtcBook::cacheSlots() const {
-  return reinterpret_cast<GlyphCacheSlot*>(pageBuffer + kCacheHashSize * sizeof(uint16_t));
+  return reinterpret_cast<GlyphCacheSlot*>(glyphCacheBuffer.get() + kCacheHashSize * sizeof(uint16_t));
 }
 
 uint8_t* YtcBook::cacheArena() const {
-  return pageBuffer + kCacheHashSize * sizeof(uint16_t) + kMaxCacheSlots * sizeof(GlyphCacheSlot);
+  return glyphCacheBuffer.get() + kCacheHashSize * sizeof(uint16_t) + kMaxCacheSlots * sizeof(GlyphCacheSlot);
 }
 
 size_t YtcBook::cacheArenaCapacity() const {
   constexpr size_t kMetaBytes = kCacheHashSize * sizeof(uint16_t) + kMaxCacheSlots * sizeof(GlyphCacheSlot);
-  if (pageBufferCapacity <= kMetaBytes) {
+  if (glyphCacheCapacity <= kMetaBytes) {
     return 0;
   }
-  const size_t avail = pageBufferCapacity - kMetaBytes;
+  const size_t avail = glyphCacheCapacity - kMetaBytes;
   return avail > 0xFFFFu ? 0xFFFFu : avail;
 }
 
 void YtcBook::initGlyphCache() {
-  cacheMode = CacheMode::Glyph;
+  glyphCacheInitialized = true;
   cacheSlotCount = 0;
   cacheArenaUsed = 0;
   cacheClock = 1;
@@ -804,7 +893,7 @@ void YtcBook::rebuildCacheHash() {
 }
 
 YtcBook::GlyphCacheSlot* YtcBook::findCachedGlyph(const uint16_t glyphId) {
-  if (cacheMode != CacheMode::Glyph || cacheSlotCount == 0) {
+  if (!glyphCacheInitialized || !glyphCacheBuffer || cacheSlotCount == 0) {
     return nullptr;
   }
   const uint16_t* ht = cacheHashTable();
@@ -1142,10 +1231,10 @@ ytc::Error YtcBook::cacheGlyphBlock(const uint16_t blockIndex, const uint16_t* n
 ytc::Error YtcBook::warmGlyphPage(const ytc::PageInfo& page, const uint8_t*& streamOut, size_t& streamLenOut,
                                   bool& hadCacheMiss) {
   hadCacheMiss = false;
-  if (!ensurePageBuffer(kGlyphCacheBytes)) {
+  if (!ensureGlyphCacheBuffer()) {
     return ytc::Error::OutOfMemory;
   }
-  if (cacheMode != CacheMode::Glyph) {
+  if (!glyphCacheInitialized) {
     initGlyphCache();
   }
 
@@ -1273,7 +1362,8 @@ ytc::Error YtcBook::warmGlyphPage(const ytc::PageInfo& page, const uint8_t*& str
   return ytc::Error::Ok;
 }
 
-ytc::Error YtcBook::blitUncachedGlyph(Gfx& gfx, const uint16_t glyphId, const int x, const int y) {
+ytc::Error YtcBook::blitUncachedGlyph(uint8_t* fb, const uint16_t stride, const int logicalWidth,
+                                      const int logicalHeight, const uint16_t glyphId, const int x, const int y) {
   if (glyphId >= header.glyphCount || header.glyphBlockSize == 0) {
     return ytc::Error::CorruptedHeader;
   }
@@ -1292,8 +1382,8 @@ ytc::Error YtcBook::blitUncachedGlyph(Gfx& gfx, const uint16_t glyphId, const in
     pos += sizeof(gh);
     const size_t dataLen = static_cast<size_t>(gh.width) * ((static_cast<size_t>(gh.height) + 7u) / 8u);
     if (i == targetSlot) {
-      blitInkMaskPanelOrder(gfx.frameBuffer(), gfx.stride(), gfx.width(), gfx.height(), blockBuf + pos, gh.width,
-                            gh.height, x + gh.xOffset, y + gh.yOffset);
+      blitInkMaskPanelOrder(fb, stride, logicalWidth, logicalHeight, blockBuf + pos, gh.width, gh.height,
+                            x + gh.xOffset, y + gh.yOffset);
       return ytc::Error::Ok;
     }
     pos += dataLen;
@@ -1301,15 +1391,15 @@ ytc::Error YtcBook::blitUncachedGlyph(Gfx& gfx, const uint16_t glyphId, const in
   return ytc::Error::CorruptedHeader;
 }
 
-ytc::Error YtcBook::renderGlyphStream(Gfx& gfx, const uint8_t* stream, const size_t streamLen, const int pageOx,
-                                      const int pageOy) {
-  uint8_t* fb = gfx.frameBuffer();
-  const uint16_t stride = gfx.stride();
-  const int gw = gfx.width();
-  const int gh = gfx.height();
+ytc::Error YtcBook::renderGlyphStream(uint8_t* fb, const uint16_t stride, const int logicalWidth,
+                                      const int logicalHeight, const uint8_t* stream, const size_t streamLen,
+                                      const int pageOx, const int pageOy) {
+  if (!fb) {
+    return ytc::Error::OutOfMemory;
+  }
   const uint8_t* arena = cacheArena();
 
-  gfx.clear(false);
+  memset(fb, 0xFF, static_cast<size_t>(logicalWidth) * stride);
 
   int32_t curX = 0;
   int32_t curY = 0;
@@ -1318,12 +1408,13 @@ ytc::Error YtcBook::renderGlyphStream(Gfx& gfx, const uint8_t* stream, const siz
 
   auto stamp = [&](const uint16_t gid, const int32_t x, const int32_t y) -> ytc::Error {
     if (const GlyphCacheSlot* slot = findCachedGlyph(gid)) {
-      blitInkMaskPanelOrder(fb, stride, gw, gh, arena + slot->dataOffset, slot->width, slot->height,
-                            pageOx + static_cast<int>(x) + slot->xOffset,
+      blitInkMaskPanelOrder(fb, stride, logicalWidth, logicalHeight, arena + slot->dataOffset, slot->width,
+                            slot->height, pageOx + static_cast<int>(x) + slot->xOffset,
                             pageOy + static_cast<int>(y) + slot->yOffset);
       return ytc::Error::Ok;
     }
-    return blitUncachedGlyph(gfx, gid, pageOx + static_cast<int>(x), pageOy + static_cast<int>(y));
+    return blitUncachedGlyph(fb, stride, logicalWidth, logicalHeight, gid, pageOx + static_cast<int>(x),
+                             pageOy + static_cast<int>(y));
   };
 
   size_t pos = 0;
@@ -1419,7 +1510,7 @@ ytc::Error YtcBook::renderGlyphStream(Gfx& gfx, const uint8_t* stream, const siz
           const int h = static_cast<int>(readU16Le(stream + pos + 6));
           const bool black = stream[pos + 8] == 0;
           pos += 9;
-          gfx.fillRect(x, y, w, h, black);
+          fillRectPanelOrder(fb, stride, logicalWidth, logicalHeight, x, y, w, h, black);
           break;
         }
         case ytc::kOpInlineBitmap: {
@@ -1429,7 +1520,7 @@ ytc::Error YtcBook::renderGlyphStream(Gfx& gfx, const uint8_t* stream, const siz
           const uint16_t h = readU16Le(stream + pos + 6);
           pos += 8;
           const size_t bytes = static_cast<size_t>(w) * ((static_cast<size_t>(h) + 7u) / 8u);
-          blitInkMaskPanelOrder(fb, stride, gw, gh, stream + pos, w, h, ox, oy);
+          blitInkMaskPanelOrder(fb, stride, logicalWidth, logicalHeight, stream + pos, w, h, ox, oy);
           pos += bytes;
           break;
         }
@@ -1473,11 +1564,9 @@ ytc::Error YtcBook::loadBitmapPage(const uint32_t pageIndex, const ytc::PageInfo
     return ytc::Error::OutOfMemory;
   }
 
-  // Repurpose pageBuffer for the bitmap; glyph cache will refill on the next text page.
-  cacheMode = CacheMode::Bitmap;
-  cacheSlotCount = 0;
-  cacheArenaUsed = 0;
-  loadedBitmapPageIndex = 0xFFFFFFFFu;
+  // Decode directly into the dedicated pageBuffer; glyph cache stays intact.
+  pageBufferKind = PageBufferKind::Empty;
+  loadedPageIndex = 0xFFFFFFFFu;
 
   const size_t bodyDisk = page.size - sizeof(ytc::BitmapRect);
   if (page.type == ytc::PageType::BitmapRaw) {
@@ -1506,7 +1595,8 @@ ytc::Error YtcBook::loadBitmapPage(const uint32_t pageIndex, const ytc::PageInfo
     }
   }
 
-  loadedBitmapPageIndex = pageIndex;
+  pageBufferKind = PageBufferKind::Bitmap;
+  loadedPageIndex = pageIndex;
   loadedBitmapRect = rect;
   return ytc::Error::Ok;
 }
@@ -1591,7 +1681,8 @@ bool YtcBook::blitPageInternal(Gfx& gfx, const uint32_t pageIndex, bool& prefetc
   }
 
   auto fail = [this](const ytc::Error err) {
-    loadedBitmapPageIndex = 0xFFFFFFFFu;
+    pageBufferKind = PageBufferKind::Empty;
+    loadedPageIndex = 0xFFFFFFFFu;
     closeFile();
     error = err;
     return false;
@@ -1600,6 +1691,38 @@ bool YtcBook::blitPageInternal(Gfx& gfx, const uint32_t pageIndex, bool& prefetc
   if (static_cast<int>(header.width) > gfx.width() || static_cast<int>(header.height) > gfx.height()) {
     LOG_ERR("YTC", "Book %ux%u larger than screen %dx%d", header.width, header.height, gfx.width(), gfx.height());
     return fail(ytc::Error::TooLarge);
+  }
+
+  const int pageOx = (gfx.width() - static_cast<int>(header.width)) / 2;
+  const int pageOy = (gfx.height() - static_cast<int>(header.height)) / 2;
+
+  // Fast path: page is already pre-rendered or decoded in pageBuffer.
+  if (pageBuffer != nullptr && loadedPageIndex == pageIndex) {
+    if (pageBufferKind == PageBufferKind::RenderedFrame && gfx.frameBuffer() != nullptr &&
+        static_cast<int>(renderedFrameWidth) == gfx.width() && static_cast<int>(renderedFrameHeight) == gfx.height() &&
+        renderedFrameStride == gfx.stride()) {
+      prefetched = true;
+      const uint32_t tBlit = millis();
+      memcpy(gfx.frameBuffer(), pageBuffer, static_cast<size_t>(gfx.width()) * gfx.stride());
+      blitMs = static_cast<unsigned long>(millis() - tBlit);
+      error = ytc::Error::Ok;
+      return true;
+    }
+    if (pageBufferKind == PageBufferKind::Bitmap) {
+      prefetched = true;
+      const uint32_t tBlit = millis();
+      const bool fullFrame = pageOx == 0 && pageOy == 0 && loadedBitmapRect.ox == 0 && loadedBitmapRect.oy == 0 &&
+                             static_cast<int>(loadedBitmapRect.w) == gfx.width() &&
+                             static_cast<int>(loadedBitmapRect.h) == gfx.height();
+      if (!fullFrame) {
+        gfx.clear(false);
+      }
+      blitBitmapPanelOrder(gfx.frameBuffer(), gfx.stride(), gfx.width(), gfx.height(), pageBuffer, loadedBitmapRect,
+                           pageOx, pageOy);
+      blitMs = static_cast<unsigned long>(millis() - tBlit);
+      error = ytc::Error::Ok;
+      return true;
+    }
   }
 
   ytc::PageInfo page{};
@@ -1611,14 +1734,11 @@ bool YtcBook::blitPageInternal(Gfx& gfx, const uint32_t pageIndex, bool& prefetc
     return fail(ytc::Error::FileNotFound);
   }
 
-  const int pageOx = (gfx.width() - static_cast<int>(header.width)) / 2;
-  const int pageOy = (gfx.height() - static_cast<int>(header.height)) / 2;
-
+  prefetched = false;
   if (page.type == ytc::PageType::GlyphChunk) {
     const uint8_t* stream = nullptr;
     size_t streamLen = 0;
     bool hadMiss = false;
-    const bool chunkWasHot = loadedChunkOffset == page.offset && loadedChunkRawSize > 0;
     ytc::Error loadErr = warmGlyphPage(page, stream, streamLen, hadMiss);
     if (loadErr == ytc::Error::ReadError || loadErr == ytc::Error::FileNotFound) {
       LOG_INF("YTC", "Retry glyph page %lu after %s", static_cast<unsigned long>(pageIndex), ytc::errorName(loadErr));
@@ -1636,9 +1756,9 @@ bool YtcBook::blitPageInternal(Gfx& gfx, const uint32_t pageIndex, bool& prefetc
     if (loadErr != ytc::Error::Ok) {
       return fail(loadErr);
     }
-    prefetched = chunkWasHot && !hadMiss;
     const uint32_t tBlit = millis();
-    const ytc::Error renderErr = renderGlyphStream(gfx, stream, streamLen, pageOx, pageOy);
+    const ytc::Error renderErr =
+        renderGlyphStream(gfx.frameBuffer(), gfx.stride(), gfx.width(), gfx.height(), stream, streamLen, pageOx, pageOy);
     blitMs = static_cast<unsigned long>(millis() - tBlit);
     if (renderErr != ytc::Error::Ok) {
       return fail(renderErr);
@@ -1647,22 +1767,19 @@ bool YtcBook::blitPageInternal(Gfx& gfx, const uint32_t pageIndex, bool& prefetc
     return true;
   }
 
-  // Bitmap page.
-  prefetched = cacheMode == CacheMode::Bitmap && loadedBitmapPageIndex == pageIndex && pageBuffer != nullptr;
-  if (!prefetched) {
-    ytc::Error loadErr = loadBitmapPage(pageIndex, page);
-    if (loadErr == ytc::Error::ReadError || loadErr == ytc::Error::FileNotFound) {
-      LOG_INF("YTC", "Retry bitmap page %lu after %s", static_cast<unsigned long>(pageIndex), ytc::errorName(loadErr));
-      closeFile();
-      clusterLruCount = 0;
-      if (!ensureOpen()) {
-        return fail(ytc::Error::FileNotFound);
-      }
-      loadErr = loadBitmapPage(pageIndex, page);
+  // Bitmap page miss.
+  ytc::Error loadErr = loadBitmapPage(pageIndex, page);
+  if (loadErr == ytc::Error::ReadError || loadErr == ytc::Error::FileNotFound) {
+    LOG_INF("YTC", "Retry bitmap page %lu after %s", static_cast<unsigned long>(pageIndex), ytc::errorName(loadErr));
+    closeFile();
+    clusterLruCount = 0;
+    if (!ensureOpen()) {
+      return fail(ytc::Error::FileNotFound);
     }
-    if (loadErr != ytc::Error::Ok) {
-      return fail(loadErr);
-    }
+    loadErr = loadBitmapPage(pageIndex, page);
+  }
+  if (loadErr != ytc::Error::Ok) {
+    return fail(loadErr);
   }
 
   const uint32_t tBlit = millis();
@@ -1718,6 +1835,16 @@ void YtcBook::prefetchPage(const uint32_t targetPage, const int maxWidth, const 
       (static_cast<int>(header.width) > maxWidth || static_cast<int>(header.height) > maxHeight)) {
     return;
   }
+  if (pageBuffer != nullptr && loadedPageIndex == targetPage) {
+    if (pageBufferKind == PageBufferKind::Bitmap) {
+      return;
+    }
+    if (pageBufferKind == PageBufferKind::RenderedFrame && maxWidth > 0 && maxHeight > 0 &&
+        renderedFrameWidth == static_cast<uint16_t>(maxWidth) &&
+        renderedFrameHeight == static_cast<uint16_t>(maxHeight)) {
+      return;
+    }
+  }
   ytc::PageInfo info{};
   if (readPageTableEntry(targetPage, info) != ytc::Error::Ok) {
     return;
@@ -1738,13 +1865,37 @@ void YtcBook::prefetchPage(const uint32_t targetPage, const int maxWidth, const 
         closeFile();
         clusterLruCount = 0;
       }
+      return;
+    }
+    if (maxWidth > 0 && maxHeight > 0) {
+      const uint16_t stride = static_cast<uint16_t>((maxHeight + 7) / 8);
+      const size_t frameBytes = static_cast<size_t>(maxWidth) * stride;
+      if (ensurePageBuffer(frameBytes)) {
+        const int pageOx = (maxWidth - static_cast<int>(header.width)) / 2;
+        const int pageOy = (maxHeight - static_cast<int>(header.height)) / 2;
+        pageBufferKind = PageBufferKind::Empty;
+        loadedPageIndex = 0xFFFFFFFFu;
+        const ytc::Error renderErr =
+            renderGlyphStream(pageBuffer, stride, maxWidth, maxHeight, stream, streamLen, pageOx, pageOy);
+        if (renderErr == ytc::Error::Ok) {
+          pageBufferKind = PageBufferKind::RenderedFrame;
+          loadedPageIndex = targetPage;
+          renderedFrameWidth = static_cast<uint16_t>(maxWidth);
+          renderedFrameHeight = static_cast<uint16_t>(maxHeight);
+          renderedFrameStride = stride;
+        } else {
+          LOG_DBG("YTC", "Prefetch render page %lu failed: %s", static_cast<unsigned long>(targetPage),
+                  ytc::errorName(renderErr));
+          if (renderErr == ytc::Error::ReadError || renderErr == ytc::Error::FileNotFound) {
+            closeFile();
+            clusterLruCount = 0;
+          }
+        }
+      }
     }
     return;
   }
 
-  if (cacheMode == CacheMode::Bitmap && loadedBitmapPageIndex == targetPage && pageBuffer != nullptr) {
-    return;
-  }
   const ytc::Error err = loadBitmapPage(targetPage, info);
   if (err != ytc::Error::Ok) {
     LOG_DBG("YTC", "Prefetch bitmap page %lu failed: %s", static_cast<unsigned long>(targetPage), ytc::errorName(err));

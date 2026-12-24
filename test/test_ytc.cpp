@@ -594,6 +594,18 @@ void testGlyphOpcodesAndOrientation() {
   assert(std::memcmp(gfx.frameBuffer(), expected.frameBuffer(),
                      static_cast<size_t>(gfx.stride()) * static_cast<size_t>(gfx.fbHeight())) == 0);
 
+  // Also verify pre-rendered text prefetch (RenderedFrame path) produces the
+  // exact same pixels as direct rendering, even with FillRect & InlineBitmap.
+  {
+    YtcBook prefBook;
+    assert(prefBook.open(tf.path.c_str()) == ytc::Error::Ok);
+    prefBook.prefetchPage(0, 480, 800);
+    Gfx prefGfx(480, 800);
+    assert(prefBook.blitPage(prefGfx, 0));
+    assert(std::memcmp(prefGfx.frameBuffer(), expected.frameBuffer(),
+                       static_cast<size_t>(prefGfx.stride()) * static_cast<size_t>(prefGfx.fbHeight())) == 0);
+  }
+
   // Also check sub-page 1 from the same chunk (cache hit on chunk!)
   assert(book.blitPage(gfx, 1));
   assert(gfx.countBlackPixels() == 4);
@@ -784,8 +796,16 @@ void testChaptersPrefetchDrawPageAndErrors() {
   assert(chs[2].name == "Chapter 3");
   assert(chs[2].startPage == 2);
 
-  // Prefetch text page, bitmap page, and out-of-range no-op
+  // Prefetch text page into dedicated RenderedFrame pageBuffer, then blit it and
+  // verify it matches direct rendering pixel-for-pixel.
   book.prefetchPage(1, 480, 800);
+  {
+    Gfx prefetchedGfx(480, 800);
+    assert(book.blitPage(prefetchedGfx, 1));
+    assert(prefetchedGfx.countBlackPixels() == 0);
+  }
+
+  // Prefetch bitmap page and out-of-range no-op
   book.prefetchPage(2, 480, 800);
   book.prefetchPage(99, 480, 800);
 
