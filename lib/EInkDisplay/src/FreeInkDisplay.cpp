@@ -27,7 +27,16 @@ RefreshMode toInternal(FreeInkDisplay::RefreshMode m) {
 
 void invertBytes(uint8_t* buffer, const uint32_t size) {
   if (!buffer) return;
-  for (uint32_t i = 0; i < size; ++i) {
+  uint32_t i = 0;
+  if ((reinterpret_cast<uintptr_t>(buffer) & 3u) == 0) {
+    auto* words = reinterpret_cast<uint32_t*>(buffer);
+    const uint32_t nWords = size / 4;
+    for (uint32_t w = 0; w < nWords; ++w) {
+      words[w] = ~words[w];
+    }
+    i = nWords * 4;
+  }
+  for (; i < size; ++i) {
     buffer[i] = static_cast<uint8_t>(~buffer[i]);
   }
 }
@@ -51,9 +60,9 @@ void FreeInkDisplay::selectDriver() {
 }
 
 uint8_t* FreeInkDisplay::allocFrameBufferStorage() const {
-  // Keep the 1-bit framebuffer in internal DRAM (48 KB) so bit-level Gfx
-  // painting never pays PSRAM cache-miss latency.
-  uint8_t* buf = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  // Keep the 1-bit framebuffer in internal DMA-capable DRAM (48 KB) so bit-level
+  // Gfx painting avoids PSRAM latency and SPI GDMA can stream it directly.
+  uint8_t* buf = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
   if (buf) return buf;
   return static_cast<uint8_t*>(malloc(_bufferSize));
 }
@@ -92,12 +101,17 @@ void FreeInkDisplay::setInverted(const bool inverted) {
 }
 
 void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
+  if (!_frameBuffer || !_driver) {
+    _bus.setBusyWaitWork(nullptr, nullptr);
+    return;
+  }
   if (_inversionDirty && mode == FAST_REFRESH) {
     mode = HALF_REFRESH;
   }
   if (_inverted) invertBytes(_frameBuffer, _bufferSize);
   _driver->display(_bus, _frameBuffer, toInternal(mode), turnOffScreen);
   if (_inverted) invertBytes(_frameBuffer, _bufferSize);
+  _bus.setBusyWaitWork(nullptr, nullptr);
   _inversionDirty = false;
 }
 

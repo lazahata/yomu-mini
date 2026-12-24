@@ -96,15 +96,34 @@ void Uc8179Driver::begin(EpdBus& bus) {
 }
 
 void Uc8179Driver::streamPlane(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb, bool invert) {
-  if (invert) {
-    bus.sendPlaneFlippedInverted(ramCmd, fb, _h, _wb);
-  } else {
-    bus.sendPlaneFlipped(ramCmd, fb, _h, _wb);
+  alignas(4) uint8_t chunk[512];
+  bus.beginTxn();
+  bus.rawCmd(ramCmd);
+  for (int y = static_cast<int>(_h) - 1; y >= 0; --y) {
+    const uint8_t* row = fb + static_cast<uint32_t>(y) * _wb;
+    if (!invert) {
+      bus.rawWriteBytes(row, _wb);
+    } else {
+      size_t off = 0;
+      while (off < _wb) {
+        const size_t rem = _wb - off;
+        const size_t n = rem > sizeof(chunk) ? sizeof(chunk) : rem;
+        for (size_t i = 0; i < n; ++i) chunk[i] = static_cast<uint8_t>(~row[off + i]);
+        bus.rawWriteBytes(chunk, n);
+        off += n;
+      }
+    }
   }
-  uint8_t whiteRow[128];
-  const uint16_t wb = _wb <= sizeof(whiteRow) ? _wb : sizeof(whiteRow);
-  memset(whiteRow, 0xFF, wb);
-  for (uint16_t y = _h; y < _tresH; y++) bus.data(whiteRow, wb);
+  if (_tresH > _h) {
+    memset(chunk, 0xFF, sizeof(chunk));
+    size_t padBytes = static_cast<size_t>(_tresH - _h) * _wb;
+    while (padBytes > 0) {
+      const size_t n = padBytes > sizeof(chunk) ? sizeof(chunk) : padBytes;
+      bus.rawWriteBytes(chunk, n);
+      padBytes -= n;
+    }
+  }
+  bus.endTxn();
 }
 
 void Uc8179Driver::display(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff) {
@@ -116,11 +135,7 @@ void Uc8179Driver::display(EpdBus& bus, const uint8_t* fb, RefreshMode mode, boo
     if (scrub) {
       streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);
     } else {
-      uint8_t whiteRow[128];
-      const uint16_t wb = _wb <= sizeof(whiteRow) ? _wb : sizeof(whiteRow);
-      memset(whiteRow, 0xFF, wb);
-      bus.cmd(CMD_DTM1);
-      for (uint16_t y = 0; y < _tresH; y++) bus.data(whiteRow, wb);
+      bus.fillPlane(CMD_DTM1, 0xFF, static_cast<size_t>(_tresH) * _wb);
     }
   } else if (_darkBackground) {
     streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);

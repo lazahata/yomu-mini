@@ -58,5 +58,7 @@ class Gfx {
 
   void toPanel(int x, int y, int& phyX, int& phyY) const;
   const EpdFont* faceFor(int fontId, uint32_t cp) const;
+  template <typename Fn>
+  void forEachGlyph(int fontId, const EpdFont* primary, const char* text, Fn&& fn) const;
   void blitGlyph(const EpdFontData* data, const EpdGlyph* glyph, int gx0, int gy0, bool black);
 };

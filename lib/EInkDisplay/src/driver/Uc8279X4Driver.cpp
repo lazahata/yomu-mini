@@ -84,22 +84,35 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
 }
 
 void Uc8279X4Driver::streamPlane(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb, bool invert) {
-  uint8_t row[128];
-  const uint16_t wb = _wb <= sizeof(row) ? _wb : sizeof(row);
-  bus.cmd(ramCmd);
-  memset(row, 0xFF, wb);
-  for (uint16_t y = 0; y < kGateOffset; y++) bus.data(row, wb);
-  for (uint16_t y = 0; y < _h; y++) {
-    const uint8_t* src = fb + static_cast<uint32_t>(y) * _wb;
-    if (invert) {
-      for (uint16_t i = 0; i < wb; i++) row[i] = static_cast<uint8_t>(~src[i]);
-      bus.data(row, wb);
-    } else {
-      bus.data(src, wb);
+  alignas(4) uint8_t chunk[512];
+  auto sendWhite = [&](size_t bytes) {
+    memset(chunk, 0xFF, sizeof(chunk));
+    while (bytes > 0) {
+      const size_t n = bytes > sizeof(chunk) ? sizeof(chunk) : bytes;
+      bus.rawWriteBytes(chunk, n);
+      bytes -= n;
+    }
+  };
+  bus.beginTxn();
+  bus.rawCmd(ramCmd);
+  sendWhite(static_cast<size_t>(kGateOffset) * _wb);
+  const size_t bodyBytes = static_cast<size_t>(_h) * _wb;
+  if (!invert) {
+    bus.rawWriteBytes(fb, bodyBytes);
+  } else {
+    size_t off = 0;
+    while (off < bodyBytes) {
+      const size_t rem = bodyBytes - off;
+      const size_t n = rem > sizeof(chunk) ? sizeof(chunk) : rem;
+      for (size_t i = 0; i < n; ++i) chunk[i] = static_cast<uint8_t>(~fb[off + i]);
+      bus.rawWriteBytes(chunk, n);
+      off += n;
     }
   }
-  memset(row, 0xFF, wb);
-  for (uint16_t y = kGateOffset + _h; y < _tresH; y++) bus.data(row, wb);
+  if (_tresH > kGateOffset + _h) {
+    sendWhite(static_cast<size_t>(_tresH - kGateOffset - _h) * _wb);
+  }
+  bus.endTxn();
 }
 
 void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag) {
@@ -114,11 +127,7 @@ void Uc8279X4Driver::display(EpdBus& bus, const uint8_t* fb, RefreshMode mode, b
 
   streamPlane(bus, CMD_DTM2, fb);
   if (!fast) {
-    uint8_t whiteRow[128];
-    const uint16_t wb = _wb <= sizeof(whiteRow) ? _wb : sizeof(whiteRow);
-    memset(whiteRow, 0xFF, wb);
-    bus.cmd(CMD_DTM1);
-    for (uint16_t y = 0; y < _tresH; y++) bus.data(whiteRow, wb);
+    bus.fillPlane(CMD_DTM1, 0xFF, static_cast<size_t>(_tresH) * _wb);
   } else if (_darkBackground) {
     streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);
   }

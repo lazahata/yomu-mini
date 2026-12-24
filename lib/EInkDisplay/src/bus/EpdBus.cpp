@@ -2,6 +2,7 @@
 
 #include <Logging.h>
 #include <driver/gpio.h>
+#include <esp_memory_utils.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
@@ -11,7 +12,8 @@ namespace freeink {
 
 namespace {
 
-constexpr size_t kMaxFifoBytes = 64;
+constexpr size_t kMaxDmaBytes = 16384;
+constexpr size_t kStageBytes = 256;
 
 static DRAM_ATTR SemaphoreHandle_t s_epdRefreshDone = nullptr;
 
@@ -75,8 +77,8 @@ void EpdBus::begin(const EpdPins& pins, uint32_t spiHz, BusyPolarity busy) {
     busCfg.sclk_io_num = pins.sclk;
     busCfg.quadwp_io_num = -1;
     busCfg.quadhd_io_num = -1;
-    busCfg.max_transfer_sz = static_cast<int>(kMaxFifoBytes);
-    const esp_err_t err = spi_bus_initialize(SPI2_HOST, &busCfg, SPI_DMA_DISABLED);
+    busCfg.max_transfer_sz = static_cast<int>(kMaxDmaBytes);
+    const esp_err_t err = spi_bus_initialize(SPI2_HOST, &busCfg, SPI_DMA_CH_AUTO);
     if (err == ESP_OK || err == ESP_ERR_INVALID_STATE) {
       _busInitialized = true;
     } else {
@@ -105,17 +107,41 @@ void EpdBus::spiWriteByte(const uint8_t b) {
   spi_device_polling_transmit(_dev, &t);
 }
 
-void EpdBus::spiWriteBytes(const uint8_t* d, const uint16_t len) {
+void EpdBus::spiWriteBytes(const uint8_t* d, const size_t len) {
   if (!_dev || !d || len == 0) return;
-  uint16_t off = 0;
-  while (off < len) {
-    const uint16_t rem = static_cast<uint16_t>(len - off);
-    const uint16_t n = rem > kMaxFifoBytes ? static_cast<uint16_t>(kMaxFifoBytes) : rem;
+  if (len <= 4) {
     spi_transaction_t t{};
-    t.length = static_cast<size_t>(n) * 8;
-    t.tx_buffer = d + off;
+    t.flags = SPI_TRANS_USE_TXDATA;
+    t.length = len * 8;
+    memcpy(t.tx_data, d, len);
     spi_device_polling_transmit(_dev, &t);
-    off = static_cast<uint16_t>(off + n);
+    return;
+  }
+  if (esp_ptr_dma_capable(d)) {
+    size_t off = 0;
+    while (off < len) {
+      const size_t rem = len - off;
+      const size_t n = rem > kMaxDmaBytes ? kMaxDmaBytes : rem;
+      spi_transaction_t t{};
+      t.length = n * 8;
+      t.tx_buffer = d + off;
+      spi_device_polling_transmit(_dev, &t);
+      off += n;
+    }
+    return;
+  }
+  // Flash/PSRAM fallback: stage into DMA-capable stack buffer.
+  alignas(4) uint8_t stage[kStageBytes];
+  size_t off = 0;
+  while (off < len) {
+    const size_t rem = len - off;
+    const size_t n = rem > sizeof(stage) ? sizeof(stage) : rem;
+    memcpy(stage, d + off, n);
+    spi_transaction_t t{};
+    t.length = n * 8;
+    t.tx_buffer = stage;
+    spi_device_polling_transmit(_dev, &t);
+    off += n;
   }
 }
 
@@ -152,7 +178,7 @@ void EpdBus::data(uint8_t d) {
   spi_device_release_bus(_dev);
 }
 
-void EpdBus::data(const uint8_t* d, uint16_t len) {
+void EpdBus::data(const uint8_t* d, size_t len) {
   if (!_dev) return;
   spi_device_acquire_bus(_dev, portMAX_DELAY);
   setPin(_pins.dc, 1);
@@ -176,32 +202,62 @@ void EpdBus::endTxn() {
   }
 }
 
-void EpdBus::rawWriteBytes(const uint8_t* d, uint16_t len) {
+void EpdBus::rawCmd(const uint8_t c) {
+  setPin(_pins.dc, 0);
+  spiWriteByte(c);
+}
+
+void EpdBus::rawWriteBytes(const uint8_t* d, size_t len) {
   setPin(_pins.dc, 1);
   spiWriteBytes(d, len);
 }
 
-void EpdBus::waitBusy(const char* tag) {
+bool EpdBus::runBusyWork(const uint8_t busyLevel) {
+  if (!_busyWaitWork) {
+    return false;
+  }
+  if (_busyWaitSliceHook != nullptr) {
+    _busyWaitSliceHook(_pins.busy, busyLevel);
+  }
+  BusyWaitWork work = _busyWaitWork;
+  void* ctx = _busyWaitWorkCtx;
+  _busyWaitWork = nullptr;
+  _busyWaitWorkCtx = nullptr;
+  work(ctx);
+  if (_busyWaitSliceHook != nullptr) {
+    _busyWaitSliceHook(_pins.busy, busyLevel);
+  }
+  feedLoopWDT();
+  return true;
+}
+
+void EpdBus::waitBusy(const char* tag, const bool allowWork) {
   const unsigned long start = millis();
   bool longWait = false;
 
   if (_busy == BusyPolarity::ActiveHigh) {
     while (readPin(_pins.busy) == 1) {
       feedLoopWDT();
-      busyIdle(longWait, 1, 1);
       if (!longWait && millis() - start > BUSY_WAIT_HOOK_THRESHOLD_MS) {
         longWait = true;
       }
+      if (allowWork && longWait && runBusyWork(1)) {
+        continue;
+      }
+      busyIdle(longWait, 1, 1);
       if (millis() - start > 30000) break;
     }
   } else {
     delay(1);
     while (readPin(_pins.busy) == 0) {
       feedLoopWDT();
-      busyIdle(longWait, 0, 1);
       if (!longWait && millis() - start > BUSY_WAIT_HOOK_THRESHOLD_MS) {
         longWait = true;
       }
+      if (allowWork && longWait && runBusyWork(0)) {
+        continue;
+      }
+      busyIdle(longWait, 0, 1);
       if (millis() - start > 30000) break;
     }
   }
@@ -213,19 +269,19 @@ void EpdBus::waitBusy(const char* tag) {
 
 void EpdBus::waitRefreshComplete(const char* tag) {
   if (_busy == BusyPolarity::UcIdleHigh) {
-    waitBusy(tag);
+    waitBusy(tag, /*allowWork=*/true);
     return;
   }
-  if (_busyWaitSliceHook != nullptr) {
+  if (_busyWaitSliceHook != nullptr || _busyWaitWork != nullptr) {
     const unsigned long graceStart = millis();
     while (readPin(_pins.busy) != 1 && millis() - graceStart < 20) {
       delayMicroseconds(200);
     }
-    waitBusy(tag);
+    waitBusy(tag, /*allowWork=*/true);
     return;
   }
   if (!s_epdRefreshDone) {
-    waitBusy(tag);
+    waitBusy(tag, /*allowWork=*/true);
     return;
   }
 
@@ -265,9 +321,29 @@ void EpdBus::waitRefreshComplete(const char* tag) {
   }
 }
 
-void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t height, uint16_t widthBytes) {
-  cmd(ramCmd);
+void EpdBus::sendPlane(const uint8_t ramCmd, const uint8_t* plane, const size_t len) {
   beginTxn();
+  rawCmd(ramCmd);
+  rawWriteBytes(plane, len);
+  endTxn();
+}
+
+void EpdBus::fillPlane(const uint8_t ramCmd, const uint8_t fillByte, size_t len) {
+  alignas(4) uint8_t chunk[512];
+  memset(chunk, fillByte, sizeof(chunk));
+  beginTxn();
+  rawCmd(ramCmd);
+  while (len > 0) {
+    const size_t n = len > sizeof(chunk) ? sizeof(chunk) : len;
+    rawWriteBytes(chunk, n);
+    len -= n;
+  }
+  endTxn();
+}
+
+void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t height, uint16_t widthBytes) {
+  beginTxn();
+  rawCmd(ramCmd);
   for (int y = static_cast<int>(height) - 1; y >= 0; y--) {
     rawWriteBytes(plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
   }
@@ -275,9 +351,9 @@ void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t hei
 }
 
 void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint16_t height, uint16_t widthBytes) {
-  uint8_t chunk[128];
-  cmd(ramCmd);
+  alignas(4) uint8_t chunk[128];
   beginTxn();
+  rawCmd(ramCmd);
   for (int y = static_cast<int>(height) - 1; y >= 0; y--) {
     const uint8_t* row = plane + static_cast<uint32_t>(y) * widthBytes;
     uint16_t offset = 0;

@@ -124,18 +124,19 @@ void Ssd1677Driver::setRamArea(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, 
 }
 
 void Ssd1677Driver::writeRam(EpdBus& bus, uint8_t ramCmd, const uint8_t* data, uint32_t size) {
-  bus.cmd(ramCmd);
-  bus.data(data, static_cast<uint16_t>(size));
+  bus.sendPlane(ramCmd, data, size);
 }
 
 void Ssd1677Driver::writeRamInverted(EpdBus& bus, uint8_t ramCmd, const uint8_t* data, uint32_t size) {
-  uint8_t chunk[128];
-  bus.cmd(ramCmd);
+  alignas(4) uint8_t chunk[512];
+  bus.beginTxn();
+  bus.rawCmd(ramCmd);
   for (uint32_t offset = 0; offset < size; offset += sizeof(chunk)) {
     const uint32_t n = std::min<uint32_t>(sizeof(chunk), size - offset);
     for (uint32_t i = 0; i < n; ++i) chunk[i] = static_cast<uint8_t>(~data[offset + i]);
-    bus.data(chunk, static_cast<uint16_t>(n));
+    bus.rawWriteBytes(chunk, n);
   }
+  bus.endTxn();
 }
 
 void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff) {

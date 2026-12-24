@@ -4,6 +4,7 @@
 #include <Utf8.h>
 
 #include <cassert>
+#include <cstring>
 
 Gfx::Gfx(HalDisplay& display) : panel(display) {}
 
@@ -53,17 +54,34 @@ const EpdFont* Gfx::faceFor(const int fontId, const uint32_t cp) const {
 }
 
 void Gfx::blitGlyph(const EpdFontData* data, const EpdGlyph* glyph, const int gx0, const int gy0, const bool black) {
-  if (!data || !glyph || glyph->width <= 0 || glyph->height <= 0) {
+  if (!fb || !data || !data->bitmap || !glyph || glyph->width == 0 || glyph->height == 0) {
     return;
   }
   const uint8_t* bitmap = &data->bitmap[glyph->dataOffset];
   int pixelPosition = 0;
   for (int gy = 0; gy < glyph->height; ++gy) {
+    const int phyX = gy0 + gy;
+    if (phyX < 0 || phyX >= panelWidth) {
+      pixelPosition += glyph->width;
+      continue;
+    }
+    const size_t byteCol = static_cast<size_t>(phyX >> 3);
+    const uint8_t bitMask = static_cast<uint8_t>(1u << (7 - (phyX & 7)));
+    const uint8_t clearMask = static_cast<uint8_t>(~bitMask);
     for (int gx = 0; gx < glyph->width; ++gx, ++pixelPosition) {
+      const int phyY = static_cast<int>(panelHeight) - 1 - (gx0 + gx);
+      if (phyY < 0 || phyY >= panelHeight) {
+        continue;
+      }
       const uint8_t byte = bitmap[pixelPosition >> 3];
       const uint8_t bit = static_cast<uint8_t>(7 - (pixelPosition & 7));
       if ((byte >> bit) & 1) {
-        drawPixel(gx0 + gx, gy0 + gy, black);
+        uint8_t& dst = fb[static_cast<size_t>(phyY) * panelWidthBytes + byteCol];
+        if (black) {
+          dst &= clearMask;
+        } else {
+          dst |= bitMask;
+        }
       }
     }
   }
@@ -97,7 +115,7 @@ void Gfx::drawPixel(const int x, const int y, const bool black) {
 }
 
 void Gfx::fillRect(int x, int y, int w, int h, const bool black) {
-  if (w <= 0 || h <= 0) {
+  if (!fb || w <= 0 || h <= 0) {
     return;
   }
   if (x < 0) {
@@ -114,24 +132,58 @@ void Gfx::fillRect(int x, int y, int w, int h, const bool black) {
   if (y + h > logicalHeight) {
     h = logicalHeight - y;
   }
-  for (int yy = y; yy < y + h; ++yy) {
-    for (int xx = x; xx < x + w; ++xx) {
-      drawPixel(xx, yy, black);
+  if (w <= 0 || h <= 0) {
+    return;
+  }
+
+  // With phyX = y and phyY = panelHeight - 1 - x, logical columns [x, x + w)
+  // map to contiguous framebuffer rows [panelHeight - x - w, panelHeight - x),
+  // and each column is one contiguous bit span [y, y + h) inside its row.
+  const int firstBit = y;
+  const int lastBit = y + h - 1;
+  const size_t firstByte = static_cast<size_t>(firstBit >> 3);
+  const size_t lastByte = static_cast<size_t>(lastBit >> 3);
+  const uint8_t firstMask = static_cast<uint8_t>(0xFFu >> (firstBit & 7));
+  const uint8_t lastMask = static_cast<uint8_t>(0xFFu << (7 - (lastBit & 7)));
+
+  uint8_t* row = fb + static_cast<size_t>(panelHeight - x - w) * panelWidthBytes;
+  if (firstByte == lastByte) {
+    const uint8_t mask = static_cast<uint8_t>(firstMask & lastMask);
+    const uint8_t clearMask = static_cast<uint8_t>(~mask);
+    for (int r = 0; r < w; ++r, row += panelWidthBytes) {
+      if (black) {
+        row[firstByte] &= clearMask;
+      } else {
+        row[firstByte] |= mask;
+      }
+    }
+    return;
+  }
+
+  const size_t midCount = lastByte - firstByte - 1;
+  const uint8_t fillVal = black ? 0x00 : 0xFF;
+  const uint8_t clearFirst = static_cast<uint8_t>(~firstMask);
+  const uint8_t clearLast = static_cast<uint8_t>(~lastMask);
+  for (int r = 0; r < w; ++r, row += panelWidthBytes) {
+    if (black) {
+      row[firstByte] &= clearFirst;
+      if (midCount > 0) {
+        memset(row + firstByte + 1, fillVal, midCount);
+      }
+      row[lastByte] &= clearLast;
+    } else {
+      row[firstByte] |= firstMask;
+      if (midCount > 0) {
+        memset(row + firstByte + 1, fillVal, midCount);
+      }
+      row[lastByte] |= lastMask;
     }
   }
 }
 
-void Gfx::drawText(const int fontId, const int x, const int y, const char* text, const bool black) {
-  if (!text || *text == '\0') {
-    return;
-  }
-  const EpdFont* primary = font(fontId);
-  if (!primary) {
-    LOG_ERR("GFX", "Font %d missing", fontId);
-    return;
-  }
-  const int yPos = y + primary->data->ascender;
-  int cursorX = x;
+template <typename Fn>
+void Gfx::forEachGlyph(const int fontId, const EpdFont* primary, const char* text, Fn&& fn) const {
+  int cursorX = 0;
   int32_t prevAdvanceFP = 0;
   uint32_t prevCp = 0;
   const EpdFont* prevFace = nullptr;
@@ -150,11 +202,26 @@ void Gfx::drawText(const int fontId, const int x, const int y, const char* text,
     const EpdGlyph* glyph = face ? face->getGlyph(cp) : nullptr;
     prevAdvanceFP = glyph ? glyph->advanceX : 0;
     if (glyph) {
-      blitGlyph(face->data, glyph, cursorX + glyph->left, yPos - glyph->top, black);
+      fn(face->data, glyph, cursorX);
     }
     prevCp = cp;
     prevFace = face;
   }
+}
+
+void Gfx::drawText(const int fontId, const int x, const int y, const char* text, const bool black) {
+  if (!text || *text == '\0') {
+    return;
+  }
+  const EpdFont* primary = font(fontId);
+  if (!primary) {
+    LOG_ERR("GFX", "Font %d missing", fontId);
+    return;
+  }
+  const int yPos = y + primary->data->ascender;
+  forEachGlyph(fontId, primary, text, [&](const EpdFontData* data, const EpdGlyph* glyph, const int cursorX) {
+    blitGlyph(data, glyph, x + cursorX + glyph->left, yPos - glyph->top, black);
+  });
 }
 
 int Gfx::drawCodepoint(const int fontId, const int x, const int y, const uint32_t cp, const bool black) {
@@ -184,54 +251,24 @@ int Gfx::textWidth(const int fontId, const char* text) const {
   int minX = 0;
   int maxX = 0;
   bool any = false;
-  int lastBaseX = 0;
-  int32_t prevAdvanceFP = 0;
-  uint32_t prevCp = 0;
-  const EpdFont* prevFace = nullptr;
-  const char* cursor = text;
-  uint32_t cp = 0;
-  while ((cp = utf8NextCodepoint(reinterpret_cast<const uint8_t**>(&cursor)))) {
-    if (utf8IsCombiningMark(cp)) {
-      continue;
-    }
-    cp = primary->applyLigatures(cp, cursor);
-    const EpdFont* face = faceFor(fontId, cp);
-    if (prevCp != 0) {
-      const int8_t kern = (face == prevFace && face) ? face->getKerning(prevCp, cp) : 0;
-      lastBaseX += fp4::toPixel(prevAdvanceFP + kern);
-    }
-    const EpdGlyph* glyph = face ? face->getGlyph(cp) : nullptr;
-    if (glyph) {
-      const int gx0 = lastBaseX + glyph->left;
-      const int gx1 = gx0 + glyph->width;
-      if (!any) {
-        minX = gx0;
-        maxX = gx1;
-        any = true;
-      } else {
-        if (gx0 < minX) {
-          minX = gx0;
-        }
-        if (gx1 > maxX) {
-          maxX = gx1;
-        }
-      }
-      prevAdvanceFP = glyph->advanceX;
+  forEachGlyph(fontId, primary, text, [&](const EpdFontData*, const EpdGlyph* glyph, const int cursorX) {
+    const int gx0 = cursorX + glyph->left;
+    const int gx1 = gx0 + glyph->width;
+    if (!any) {
+      minX = gx0;
+      maxX = gx1;
+      any = true;
     } else {
-      prevAdvanceFP = 0;
+      if (gx0 < minX) minX = gx0;
+      if (gx1 > maxX) maxX = gx1;
     }
-    prevCp = cp;
-    prevFace = face;
-  }
+  });
   return any ? maxX - minX : 0;
 }
 
 int Gfx::lineHeight(const int fontId) const {
   const EpdFont* primary = font(fontId);
-  if (!primary) {
-    return 16;
-  }
-  return primary->data->advanceY;
+  return primary ? primary->data->advanceY : 16;
 }
 
 void Gfx::present(const HalDisplay::RefreshMode mode) { panel.displayBuffer(mode); }

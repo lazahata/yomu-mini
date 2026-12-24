@@ -35,6 +35,8 @@ void HalDisplay::setBusyWaitSliceHook(bool (*sliceHook)(int8_t busyPin, uint8_t 
   einkDisplay.setBusyWaitSliceHook(sliceHook);
 }
 
+void HalDisplay::setBusyWaitWork(BusyWaitWork work, void* ctx) { einkDisplay.setBusyWaitWork(work, ctx); }
+
 void HalDisplay::setInverted(bool inverted) { einkDisplay.setInverted(inverted); }
 
 void HalDisplay::deepSleep() { einkDisplay.deepSleep(); }

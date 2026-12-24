@@ -31,6 +31,7 @@ class FreeInkDisplay {
   void setBusyWaitSliceHook(bool (*sliceHook)(int8_t busyPin, uint8_t busyLevel)) {
     _bus.setBusyWaitSliceHook(sliceHook);
   }
+  void setBusyWaitWork(EpdBus::BusyWaitWork work, void* ctx) { _bus.setBusyWaitWork(work, ctx); }
 
   uint8_t* getFrameBuffer() const { return _frameBuffer; }
   uint16_t getDisplayWidth() const { return _displayWidth; }
