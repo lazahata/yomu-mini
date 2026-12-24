@@ -26,7 +26,9 @@ class Screen {
   virtual void onResume();
   virtual void loop() {}
   virtual void render() {}
+  virtual void onBeforeSleep() {}
   virtual bool isReader() const { return false; }
+  virtual bool isShowingReaderPage() const { return false; }
   virtual bool blocksSleep() const { return false; }
 
   void requestUpdate();

@@ -379,7 +379,7 @@ function actionBtn(label, onClick, extra) {
 
 function load() {
   renderCrumbs();
-  fetch("/api/files?path=" + encodeURIComponent(path))
+  return fetch("/api/files?path=" + encodeURIComponent(path), { cache: "no-store" })
     .then(r => r.json())
     .then(items => {
       const list = document.getElementById("list");
@@ -411,12 +411,19 @@ function load() {
         actions.className = "actions";
         const full = (path === "/" ? "" : path) + "/" + item.name;
         if (item.isDirectory) {
-          name.onclick = () => { path = full; load(); };
+          name.onclick = () => {
+            if (uploadBusy()) { status("Wait for the upload to finish", "bad"); return; }
+            path = full;
+            load();
+          };
         } else {
           const dl = document.createElement("a");
           dl.className = "btn";
           dl.href = "/download?path=" + encodeURIComponent(full);
           dl.textContent = "Get";
+          dl.onclick = (e) => {
+            if (uploadBusy()) { e.preventDefault(); status("Wait for the upload to finish", "bad"); }
+          };
           actions.appendChild(dl);
         }
         actions.appendChild(actionBtn("Rename", () => rename(full, item.name)));
@@ -428,12 +435,12 @@ function load() {
         list.appendChild(row);
       });
     })
-    .catch(e => status("Error: " + e, "bad"));
-  loadFonts();
+    .catch(e => status("Error: " + e, "bad"))
+    .then(() => loadFonts());
 }
 
 function loadFonts() {
-  fetch("/api/fonts")
+  return fetch("/api/fonts", { cache: "no-store" })
     .then(r => r.json())
     .then(items => {
       const list = document.getElementById("fonts");
@@ -465,6 +472,7 @@ function loadFonts() {
         actions.className = "actions";
         if (!item.active) {
           actions.appendChild(actionBtn("Use", () => {
+            if (uploadBusy()) { status("Wait for the upload to finish", "bad"); return; }
             fetch("/api/fonts/select", {
               method: "POST",
               headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -474,6 +482,7 @@ function loadFonts() {
           }));
         }
         actions.appendChild(actionBtn("Delete", () => {
+          if (uploadBusy()) { status("Wait for the upload to finish", "bad"); return; }
           if (!confirm("Delete " + item.name + "?")) return;
           fetch("/api/fonts/delete", {
             method: "POST",
@@ -711,6 +720,7 @@ async function cancelUpload() {
 }
 
 function mkdir() {
+  if (uploadBusy()) { status("Wait for the upload to finish", "bad"); return; }
   const name = prompt("Folder name:");
   if (!name) return;
   fetch("/mkdir", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -724,6 +734,7 @@ function mkdir() {
 }
 
 function rename(fullPath, oldName) {
+  if (uploadBusy()) { status("Wait for the upload to finish", "bad"); return; }
   const name = prompt("New name:", oldName);
   if (!name || name === oldName) return;
   fetch("/rename", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -737,6 +748,7 @@ function rename(fullPath, oldName) {
 }
 
 function move_(fullPath) {
+  if (uploadBusy()) { status("Wait for the upload to finish", "bad"); return; }
   const dest = prompt("Destination folder (e.g. /Books):", path);
   if (!dest) return;
   fetch("/move", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -750,6 +762,7 @@ function move_(fullPath) {
 }
 
 function del_(fullPath) {
+  if (uploadBusy()) { status("Wait for the upload to finish", "bad"); return; }
   if (!confirm("Delete " + fullPath + "?")) return;
   fetch("/delete", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: "path=" + encodeURIComponent(fullPath) })
@@ -801,6 +814,7 @@ for (let q = 0; q <= 104; q++) {
   tzSelect.appendChild(opt);
 }
 tzSelect.onchange = () => {
+  if (uploadBusy()) { status("Wait for the upload to finish", "bad"); return; }
   fetch("/api/time", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -828,11 +842,12 @@ function syncBrowserClock(s) {
   if (!s.tzManual && browserQ >= 0 && browserQ <= 104) {
     params.set("offsetQ", String(browserQ));
   }
-  if (!params.toString()) return;
-  fetch("/api/time", {
+  if (!params.toString()) return Promise.resolve();
+  return fetch("/api/time", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: params.toString()
+    body: params.toString(),
+    cache: "no-store"
   })
     .then(r => r.ok ? r.json() : null)
     .then(res => {
@@ -841,17 +856,23 @@ function syncBrowserClock(s) {
     .catch(() => {});
 }
 
-fetch("/api/status").then(r => r.json()).then(s => {
-  const bits = ["yomu"];
-  if (s.version) bits.push(s.version);
-  if (s.ssid) bits.push(s.ssid);
-  if (s.ip) bits.push(s.ip);
-  document.getElementById("foot").textContent = bits.join("  ·  ");
-  if (s.utcOffsetQ !== undefined) tzSelect.value = String(s.utcOffsetQ);
-  syncBrowserClock(s);
-}).catch(() => {});
-
-load();
+// Serialize initial requests so the single-threaded device isn't hit with
+// concurrent /api/status, /api/time, /api/files, and /api/fonts requests.
+fetch("/api/status", { cache: "no-store" })
+  .then(r => r.json())
+  .then(s => {
+    const bits = ["yomu"];
+    if (s.version) bits.push(s.version);
+    if (s.ssid) bits.push(s.ssid);
+    if (s.ip) bits.push(s.ip);
+    document.getElementById("foot").textContent = bits.join("  ·  ");
+    if (s.utcOffsetQ !== undefined) tzSelect.value = String(s.utcOffsetQ);
+    return syncBrowserClock(s);
+  })
+  .catch(() => {})
+  .finally(() => {
+    load();
+  });
 </script>
 </body>
 </html>

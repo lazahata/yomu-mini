@@ -28,6 +28,7 @@ bool resolveUploadDest(const char* dir, const char* name, std::string& dest);
 void pumpNetwork();
 int recvSlice(int fd, void* buf, size_t len, uint32_t idleTimeoutMs, unsigned long reqStartMs, uint32_t maxDurationMs);
 bool writeAll(int fd, const uint8_t* data, size_t len);
+void gracefulClose(int fd, bool drainInput);
 bool deleteDirContents(const char* path);
 
 // Short socket I/O slice so lwIP recv/send never stalls the main loop long

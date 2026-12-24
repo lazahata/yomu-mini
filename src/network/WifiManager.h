@@ -28,7 +28,9 @@ class WifiManager {
   void abortConnect();
   ConnectState pollConnect();
   void prepareForTransfer();
+  void pollReconnect();
   void disconnect();
+  void shutdown();
 
   bool isConnected() const;
   std::string localIP() const;
@@ -51,7 +53,9 @@ class WifiManager {
   bool connected = false;
   bool connectFailed = false;
   bool autoReconnect = false;
+  bool reconnectPending = false;
   bool intentionalDisconnect = false;
+  uint32_t lastReconnectMs = 0;
   uint8_t connectRetries = 0;
   uint8_t lastDisconnectReason = 0;
   uint32_t connectEpoch = 0;

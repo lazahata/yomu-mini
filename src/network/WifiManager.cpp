@@ -15,6 +15,7 @@ WifiManager wifiManager;
 
 namespace {
 
+constexpr uint32_t kAutoReconnectBackoffMs = 1500;
 esp_netif_t* s_staNetif = nullptr;
 
 bool isFatalDisconnectReason(const uint8_t reason) {
@@ -72,7 +73,14 @@ void WifiManager::onEvent(void* arg, const char* base, const int32_t id, void* d
         self->intentionalDisconnect = false;
         self->lastDisconnectReason = reason;
         if (self->autoReconnect) {
-          shouldReconnect = true;
+          const uint32_t now = static_cast<uint32_t>(millis());
+          if (now - self->lastReconnectMs >= kAutoReconnectBackoffMs) {
+            self->lastReconnectMs = now;
+            self->reconnectPending = false;
+            shouldReconnect = true;
+          } else {
+            self->reconnectPending = true;
+          }
         } else if (self->connecting) {
           if (isFatalDisconnectReason(reason) || self->connectRetries >= 2) {
             self->connecting = false;
@@ -98,6 +106,7 @@ void WifiManager::onEvent(void* arg, const char* base, const int32_t id, void* d
       self->connected = true;
       self->connecting = false;
       self->connectFailed = false;
+      self->reconnectPending = false;
       self->intentionalDisconnect = false;
       portEXIT_CRITICAL(&self->mux);
     } else if (id == IP_EVENT_STA_LOST_IP) {
@@ -280,6 +289,7 @@ void WifiManager::connect(const char* ssid, const char* password, const unsigned
   portENTER_CRITICAL(&mux);
   const bool wasActive = connected || connecting;
   autoReconnect = false;
+  reconnectPending = false;
   connecting = false;
   connected = false;
   connectFailed = false;
@@ -335,6 +345,7 @@ void WifiManager::abortConnect() {
   portENTER_CRITICAL(&mux);
   const bool wasActive = connected || connecting;
   autoReconnect = false;
+  reconnectPending = false;
   connecting = false;
   intentionalDisconnect = intentionalDisconnect || wasActive;
   portEXIT_CRITICAL(&mux);
@@ -386,7 +397,26 @@ void WifiManager::prepareForTransfer() {
   (void)esp_wifi_set_ps(WIFI_PS_NONE);
   portENTER_CRITICAL(&mux);
   autoReconnect = true;
+  reconnectPending = false;
   portEXIT_CRITICAL(&mux);
+}
+
+void WifiManager::pollReconnect() {
+  if (!started) {
+    return;
+  }
+  bool doReconnect = false;
+  const uint32_t now = static_cast<uint32_t>(millis());
+  portENTER_CRITICAL(&mux);
+  if (autoReconnect && !connected && reconnectPending && (now - lastReconnectMs) >= kAutoReconnectBackoffMs) {
+    reconnectPending = false;
+    lastReconnectMs = now;
+    doReconnect = true;
+  }
+  portEXIT_CRITICAL(&mux);
+  if (doReconnect) {
+    (void)esp_wifi_connect();
+  }
 }
 
 bool WifiManager::isConnected() const {
@@ -414,6 +444,7 @@ std::string WifiManager::ssid() const { return isConnected() ? currentSsid : std
 void WifiManager::disconnect() {
   portENTER_CRITICAL(&mux);
   autoReconnect = false;
+  reconnectPending = false;
   intentionalDisconnect = true;
   portEXIT_CRITICAL(&mux);
   if (started) {
@@ -426,7 +457,19 @@ void WifiManager::disconnect() {
   connecting = false;
   connected = false;
   connectFailed = false;
+  reconnectPending = false;
   intentionalDisconnect = false;
   ipAddr = 0;
   portEXIT_CRITICAL(&mux);
+}
+
+void WifiManager::shutdown() {
+  disconnect();
+  if (initialized) {
+    (void)esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_LOST_IP, &WifiManager::onEvent);
+    (void)esp_event_handler_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, &WifiManager::onEvent);
+    (void)esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &WifiManager::onEvent);
+    (void)esp_wifi_deinit();
+    initialized = false;
+  }
 }

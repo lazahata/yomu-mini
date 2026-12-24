@@ -37,7 +37,13 @@ class ScreenManager {
   bool goToWifiFileTransfer();
   void showMessage(const char* text);
 
+  void flushBeforeSleep() {
+    if (current) {
+      current->onBeforeSleep();
+    }
+  }
   bool isReader() const { return current && current->isReader(); }
+  bool isShowingReaderPage() const { return current && current->isShowingReaderPage(); }
   bool blocksSleep() const { return current && current->blocksSleep(); }
 };
 

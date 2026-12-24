@@ -124,8 +124,14 @@ FileTransferServer::FileTransferServer() = default;
 FileTransferServer::~FileTransferServer() { stop(); }
 
 bool FileTransferServer::begin() {
+  // Keep SD log writes buffered in RAM for the whole transfer session so
+  // [XFER] log lines never thrash SdFat's sector cache or touch /.yomu/log.txt
+  // during uploads.
+  sdlog::setDeferred(true);
+
   server = makeUniqueNoThrow<HttpServer>(80);
   if (!server) {
+    sdlog::setDeferred(false);
     LOG_ERR("XFER", "OOM: HttpServer");
     return false;
   }
@@ -155,6 +161,7 @@ bool FileTransferServer::begin() {
 
   if (!server->begin()) {
     server.reset();
+    sdlog::setDeferred(false);
     return false;
   }
 

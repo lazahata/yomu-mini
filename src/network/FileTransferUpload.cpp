@@ -79,6 +79,26 @@ struct UploadMeta {
   uint64_t received = 0;
 };
 
+constexpr uint64_t kFreeSpaceHeadroom = 64ull * 1024;
+
+bool hasSpaceForUpload(const std::string& partial, const uint64_t total) {
+  uint64_t freeBytes = 0;
+  xfer::pumpNetwork();
+  if (!Storage.freeBytes(&freeBytes)) {
+    return true;
+  }
+  xfer::pumpNetwork();
+  uint64_t existingPart = 0;
+  {
+    HalFile part = Storage.open(partial.c_str(), O_RDONLY);
+    if (part && !part.isDirectory()) {
+      existingPart = part.fileSize64();
+    }
+  }
+  const uint64_t needed = total > existingPart ? (total - existingPart) : 0;
+  return freeBytes >= needed + kFreeSpaceHeadroom;
+}
+
 bool readUploadMeta(const char* metaPath, UploadMeta& out) {
   HalFile mf;
   if (!Storage.openFileForRead("XFER", metaPath, mf)) {
@@ -168,7 +188,6 @@ void FileTransferServer::failFinalization(const int code) {
   upload.success = false;
   upload.statusCode = code;
   upload.resumeOffset = 0;
-  sdlog::setDeferred(false);
 }
 
 void FileTransferServer::finishFailedChunk() {
@@ -395,6 +414,11 @@ bool FileTransferServer::openPartial(const std::string& dest, const uint64_t off
       upload.file = HalFile();
       upload.received = 0;
       upload.preallocatedSize = 0;
+    }
+    if (total > 0 && !hasSpaceForUpload(partial, total)) {
+      LOG_ERR("XFER", "Not enough space for %s (%llu bytes)", dest.c_str(), static_cast<unsigned long long>(total));
+      upload.statusCode = 507;
+      return false;
     }
     xfer::pumpNetwork();
     HalFile newFile;
@@ -637,9 +661,7 @@ bool FileTransferServer::handleUploadStart() {
     }
     reqHasTotalCrc = true;
   }
-  sdlog::setDeferred(true);
   if (!openPartial(dest, offset, total, chunkLen, reqHasTotalCrc, reqExpectTotalCrc)) {
-    sdlog::setDeferred(false);
     return false;
   }
   upload.hasChunkCrc = reqHasChunkCrc;
@@ -748,6 +770,8 @@ void FileTransferServer::handleUploadEnd(uint64_t totalBytes) {
     return;
   }
 
+  const std::string bakPath = upload.destPath + ".partial.bak";
+  bool backedUp = false;
   if (Storage.exists(upload.destPath.c_str())) {
     HalFile existing = Storage.open(upload.destPath.c_str());
     const bool destIsDir = existing && existing.isDirectory();
@@ -757,7 +781,10 @@ void FileTransferServer::handleUploadEnd(uint64_t totalBytes) {
       failFinalization(400);
       return;
     }
-    if (!Storage.remove(upload.destPath.c_str())) {
+    Storage.remove(bakPath.c_str());
+    if (Storage.rename(upload.destPath.c_str(), bakPath.c_str())) {
+      backedUp = true;
+    } else if (!Storage.remove(upload.destPath.c_str())) {
       LOG_ERR("XFER", "Could not replace %s", upload.destPath.c_str());
       failFinalization(500);
       return;
@@ -765,8 +792,14 @@ void FileTransferServer::handleUploadEnd(uint64_t totalBytes) {
   }
   if (!Storage.rename(upload.partialPath.c_str(), upload.destPath.c_str())) {
     LOG_ERR("XFER", "Could not rename %s", upload.partialPath.c_str());
+    if (backedUp && !Storage.rename(bakPath.c_str(), upload.destPath.c_str())) {
+      LOG_ERR("XFER", "Could not restore %s", upload.destPath.c_str());
+    }
     failFinalization(500);
     return;
+  }
+  if (backedUp) {
+    Storage.remove(bakPath.c_str());
   }
   if (!upload.metaPath.empty()) {
     Storage.remove(upload.metaPath.c_str());
@@ -782,13 +815,15 @@ void FileTransferServer::handleUploadEnd(uint64_t totalBytes) {
   }
   LOG_INF("XFER", "Uploaded %s (%llu bytes)", upload.destPath.c_str(),
           static_cast<unsigned long long>(upload.received));
-  sdlog::setDeferred(false);
-  sdlog::flush();
+  if (Storage.ready()) {
+    sdlog::setDeferred(false);
+    sdlog::flush();
+    sdlog::setDeferred(true);
+  }
   xfer::pumpNetwork();
 }
 
 void FileTransferServer::handleUploadAbort() {
-  sdlog::setDeferred(false);
   LOG_ERR("XFER", "Slice stalled at %llu of %s (free %u), partial kept",
           static_cast<unsigned long long>(upload.chunkOffset), upload.destPath.c_str(),
           static_cast<unsigned>(esp_get_free_heap_size()));
@@ -824,7 +859,6 @@ void FileTransferServer::handleUploadCancel() {
     Storage.remove(partial.c_str());
     Storage.remove(meta.c_str());
   }
-  sdlog::setDeferred(false);
   server->send(200, "text/plain", "OK");
 }
 
@@ -856,7 +890,6 @@ void FileTransferServer::handleUploadStatus() const {
 }
 
 void FileTransferServer::sendUploadResponse() const {
-  sdlog::setDeferred(false);
   if (upload.success) {
     if (!upload.lastChunk) {
       server->send(200, "text/plain", "OK");

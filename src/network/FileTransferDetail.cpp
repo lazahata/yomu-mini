@@ -4,6 +4,7 @@
 #include <HalTime.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <esp_rom_crc.h>
 #include <lwip/sockets.h>
 
 #include <cerrno>
@@ -252,7 +253,8 @@ bool isPartialName(const char* name, const size_t n) {
   if (!name) {
     return false;
   }
-  return endsWithIgnoreCase(name, n, ".partial") || endsWithIgnoreCase(name, n, ".partial.meta");
+  return endsWithIgnoreCase(name, n, ".partial") || endsWithIgnoreCase(name, n, ".partial.meta") ||
+         endsWithIgnoreCase(name, n, ".partial.bak");
 }
 
 bool isPartialName(const char* name) { return name && isPartialName(name, strlen(name)); }
@@ -305,16 +307,10 @@ bool parseHexU32(const char* s, uint32_t& out) {
 }
 
 uint32_t crc32Update(uint32_t crc, const uint8_t* data, const size_t len) {
-  static constexpr uint32_t kTbl[16] = {
-      0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu, 0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
-      0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu, 0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu,
-  };
-  for (size_t i = 0; i < len; ++i) {
-    crc ^= data[i];
-    crc = (crc >> 4) ^ kTbl[crc & 0x0Fu];
-    crc = (crc >> 4) ^ kTbl[crc & 0x0Fu];
+  if (!data || len == 0) {
+    return crc;
   }
-  return crc;
+  return esp_rom_crc32_le(crc ^ 0xFFFFFFFFu, data, static_cast<uint32_t>(len)) ^ 0xFFFFFFFFu;
 }
 
 // Checks whether `tail` contains a ZIP End of Central Directory (PK\x05\x06) marker.
@@ -439,6 +435,32 @@ bool writeAll(const int fd, const uint8_t* data, const size_t len) {
     return false;
   }
   return true;
+}
+
+void gracefulClose(const int fd, const bool drainInput) {
+  if (fd < 0) {
+    return;
+  }
+  if (drainInput) {
+    // Half-close write side first so the browser sees EOF on our error response
+    // before we discard any remaining unread request body (avoids TCP RST).
+    (void)shutdown(fd, SHUT_WR);
+    const timeval shortTv{0, 50000};
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &shortTv, sizeof(shortTv));
+    uint8_t discard[256];
+    const unsigned long startMs = millis();
+    while (millis() - startMs < 500) {
+      pumpNetwork();
+      const int n = recv(fd, discard, sizeof(discard), 0);
+      if (n == 0) {
+        break;
+      }
+      if (n < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+        break;
+      }
+    }
+  }
+  close(fd);
 }
 
 // Removes directory contents (including hidden files the file list hides), then

@@ -13,6 +13,8 @@
 void FileTransferScreen::onEnter() {
   Screen::onEnter();
   wifiManager.prepareForTransfer();
+  displayedIp = wifiManager.localIP();
+  wifiWasUp = wifiManager.isConnected();
   started = server.begin();
   if (!started) {
     LOG_ERR("XFER", "Failed to start file transfer server");
@@ -26,9 +28,28 @@ void FileTransferScreen::onExit() {
   WifiSession::end(gfx);
 }
 
+void FileTransferScreen::onBeforeSleep() {
+  if (started) {
+    server.stop();
+    started = false;
+  }
+}
+
 void FileTransferScreen::loop() {
-  if (started && wifiManager.isConnected()) {
-    server.handleClient();
+  if (started) {
+    wifiManager.pollReconnect();
+    const bool up = wifiManager.isConnected();
+    if (up) {
+      server.handleClient();
+      if (!wifiWasUp) {
+        const std::string ip = wifiManager.localIP();
+        if (ip != displayedIp) {
+          displayedIp = ip;
+          requestUpdate();
+        }
+      }
+    }
+    wifiWasUp = up;
   }
   if (input.wasReleased(MappedInput::Button::Back)) {
     finish();

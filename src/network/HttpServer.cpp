@@ -15,8 +15,9 @@
 
 namespace {
 
-constexpr size_t kMaxHeaderBytes = 1536;
-constexpr size_t kMaxFormBodyBytes = 2048;
+constexpr size_t kMaxHeaderBytes = 4096;
+constexpr size_t kFallbackHeaderBytes = 2048;
+constexpr size_t kMaxFormBodyBytes = 4096;
 constexpr size_t kStreamBufSize = 4096;
 constexpr size_t kStreamFallbackBufSize = 1024;
 constexpr size_t kMaxReqArgs = 32;
@@ -153,9 +154,29 @@ void HttpServer::collectHeaders(const char* const* names, const size_t count) {
 
 bool HttpServer::begin() {
   stop();
+
+  hdrBufCap = kMaxHeaderBytes;
+  hdrBuf = makeUniqueNoThrow<char[]>(hdrBufCap);
+  if (!hdrBuf) {
+    hdrBufCap = kFallbackHeaderBytes;
+    hdrBuf = makeUniqueNoThrow<char[]>(hdrBufCap);
+  }
+  streamBufCap = kStreamBufSize;
+  streamBuf = makeUniqueNoThrow<uint8_t[]>(streamBufCap);
+  if (!streamBuf) {
+    streamBufCap = kStreamFallbackBufSize;
+    streamBuf = makeUniqueNoThrow<uint8_t[]>(streamBufCap);
+  }
+  if (!hdrBuf || !streamBuf) {
+    LOG_ERR("HTTP", "OOM: server buffers");
+    stop();
+    return false;
+  }
+
   listenFd = socket(AF_INET, SOCK_STREAM, 0);
   if (listenFd < 0) {
     LOG_ERR("HTTP", "socket() failed (errno=%d)", errno);
+    stop();
     return false;
   }
 
@@ -173,14 +194,12 @@ bool HttpServer::begin() {
   addr.sin_port = htons(port);
   if (bind(listenFd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
     LOG_ERR("HTTP", "bind(%u) failed (errno=%d)", static_cast<unsigned>(port), errno);
-    close(listenFd);
-    listenFd = -1;
+    stop();
     return false;
   }
   if (listen(listenFd, 4) != 0) {
     LOG_ERR("HTTP", "listen() failed (errno=%d)", errno);
-    close(listenFd);
-    listenFd = -1;
+    stop();
     return false;
   }
   return true;
@@ -195,6 +214,10 @@ void HttpServer::stop() {
     close(listenFd);
     listenFd = -1;
   }
+  hdrBuf.reset();
+  hdrBufCap = 0;
+  streamBuf.reset();
+  streamBufCap = 0;
 }
 
 void HttpServer::resetRequestState() {
@@ -340,14 +363,15 @@ bool HttpServer::writeRaw(const uint8_t* data, const size_t len) {
   return xfer::writeAll(activeFd, data, len);
 }
 
-void HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview, const size_t previewLen,
+bool HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview, const size_t previewLen,
                                   const bool expectContinue, const unsigned long reqStartMs) {
+  uint64_t remaining = reqContentLength > 0 ? static_cast<uint64_t>(reqContentLength) : 0;
   if (route.handler.onStart) {
     if (!route.handler.onStart() || responseSent) {
       if (!responseSent && route.handler.onRespond) {
         route.handler.onRespond();
       }
-      return;
+      return responseSent && remaining > 0;
     }
   }
 
@@ -357,7 +381,6 @@ void HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview,
   }
 
   uint64_t totalReceived = 0;
-  uint64_t remaining = reqContentLength > 0 ? static_cast<uint64_t>(reqContentLength) : 0;
   if (remaining > 0 && previewLen > 0) {
     const size_t take = remaining < previewLen ? static_cast<size_t>(remaining) : previewLen;
     if (route.handler.onWrite) {
@@ -365,7 +388,7 @@ void HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview,
         if (!responseSent && route.handler.onRespond) {
           route.handler.onRespond();
         }
-        return;
+        return responseSent && remaining > take;
       }
     }
     remaining -= take;
@@ -373,20 +396,13 @@ void HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview,
   }
 
   if (remaining > 0) {
-    // 4 KB (or 1 KB fallback) transient socket read buffer; too large for stack.
-    size_t bufCap = kStreamBufSize;
-    auto buf = makeUniqueNoThrow<uint8_t[]>(bufCap);
-    if (!buf) {
-      bufCap = kStreamFallbackBufSize;
-      buf = makeUniqueNoThrow<uint8_t[]>(bufCap);
-    }
-    if (!buf) {
-      LOG_ERR("HTTP", "OOM: raw stream buffer (%u bytes)", static_cast<unsigned>(bufCap));
+    if (!streamBuf || streamBufCap == 0) {
+      LOG_ERR("HTTP", "OOM: raw stream buffer");
       if (route.handler.onAbort) {
         route.handler.onAbort();
       }
       send(500, "application/json", "{\"error\":\"Out of memory\"}");
-      return;
+      return true;
     }
 
     while (remaining > 0) {
@@ -394,23 +410,23 @@ void HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview,
         if (route.handler.onAbort) {
           route.handler.onAbort();
         }
-        return;
+        return false;
       }
-      const size_t want = remaining < bufCap ? static_cast<size_t>(remaining) : bufCap;
-      const int n = xfer::recvSlice(activeFd, buf.get(), want, xfer::kUploadSocketTimeoutMs, reqStartMs,
+      const size_t want = remaining < streamBufCap ? static_cast<size_t>(remaining) : streamBufCap;
+      const int n = xfer::recvSlice(activeFd, streamBuf.get(), want, xfer::kUploadSocketTimeoutMs, reqStartMs,
                                     xfer::kUploadSliceDeadlineMs);
       if (n <= 0) {
         if (route.handler.onAbort) {
           route.handler.onAbort();
         }
-        return;
+        return false;
       }
       if (route.handler.onWrite) {
-        if (!route.handler.onWrite(buf.get(), static_cast<size_t>(n)) || responseSent) {
+        if (!route.handler.onWrite(streamBuf.get(), static_cast<size_t>(n)) || responseSent) {
           if (!responseSent && route.handler.onRespond) {
             route.handler.onRespond();
           }
-          return;
+          return responseSent && remaining > static_cast<uint64_t>(n);
         }
       }
       remaining -= static_cast<uint64_t>(n);
@@ -424,10 +440,11 @@ void HttpServer::handleRawRequest(const RawRoute& route, const uint8_t* preview,
   if (!responseSent && route.handler.onRespond) {
     route.handler.onRespond();
   }
+  return false;
 }
 
 void HttpServer::handleClient() {
-  if (listenFd < 0) {
+  if (listenFd < 0 || !hdrBuf || hdrBufCap == 0) {
     return;
   }
 
@@ -439,9 +456,10 @@ void HttpServer::handleClient() {
   struct ActiveSocketGuard {
     int& activeFdRef;
     int sockFd;
+    bool drain = false;
     ~ActiveSocketGuard() {
       if (sockFd >= 0) {
-        close(sockFd);
+        xfer::gracefulClose(sockFd, drain);
       }
       activeFdRef = -1;
     }
@@ -458,60 +476,61 @@ void HttpServer::handleClient() {
   resetRequestState();
   const unsigned long reqStartMs = millis();
 
-  char hdrBuf[kMaxHeaderBytes];
+  char* const hdr = hdrBuf.get();
   size_t totalRead = 0;
   const char* hdrEnd = nullptr;
-  while (totalRead < sizeof(hdrBuf)) {
+  while (totalRead < hdrBufCap) {
     if (millis() - reqStartMs >= xfer::kRequestHeaderDeadlineMs) {
       break;
     }
-    const int n = xfer::recvSlice(fd, hdrBuf + totalRead, sizeof(hdrBuf) - totalRead, xfer::kUploadSocketTimeoutMs,
+    const int n = xfer::recvSlice(fd, hdr + totalRead, hdrBufCap - totalRead, xfer::kUploadSocketTimeoutMs,
                                   reqStartMs, xfer::kRequestHeaderDeadlineMs);
     if (n <= 0) {
       break;
     }
     totalRead += static_cast<size_t>(n);
-    hdrEnd = findHeaderEnd(hdrBuf, totalRead);
+    hdrEnd = findHeaderEnd(hdr, totalRead);
     if (hdrEnd) {
       break;
     }
   }
 
   if (!hdrEnd) {
-    if (totalRead >= sizeof(hdrBuf)) {
+    if (totalRead >= hdrBufCap) {
       send(431, "text/plain", "Headers too large");
+      guard.drain = true;
     }
     return;
   }
 
-  const size_t headerBlockLen = static_cast<size_t>(hdrEnd - hdrBuf);
-  if (memchr(hdrBuf, '\0', headerBlockLen) != nullptr) {
+  const size_t headerBlockLen = static_cast<size_t>(hdrEnd - hdr);
+  if (memchr(hdr, '\0', headerBlockLen) != nullptr) {
     send(400, "text/plain", "Bad request");
     return;
   }
   const size_t bodyOffset = headerBlockLen + 4;
-  const uint8_t* preview = reinterpret_cast<const uint8_t*>(hdrBuf + bodyOffset);
+  const uint8_t* preview = reinterpret_cast<const uint8_t*>(hdr + bodyOffset);
   const size_t previewLen = totalRead - bodyOffset;
 
-  const char* firstCrlf = findCrlf(hdrBuf, hdrEnd);
+  const char* firstCrlf = findCrlf(hdr, hdrEnd);
   const char* reqLineEnd = firstCrlf ? firstCrlf : hdrEnd;
   const char* headersStart = firstCrlf ? firstCrlf + 2 : hdrEnd;
-  const size_t reqLineLen = static_cast<size_t>(reqLineEnd - hdrBuf);
-  if (reqLineLen == 0 || memchr(hdrBuf, '\r', reqLineLen) || memchr(hdrBuf, '\n', reqLineLen)) {
+  const size_t reqLineLen = static_cast<size_t>(reqLineEnd - hdr);
+  if (reqLineLen == 0 || memchr(hdr, '\r', reqLineLen) || memchr(hdr, '\n', reqLineLen)) {
     send(400, "text/plain", "Bad request");
     return;
   }
 
-  const char* sp1 = static_cast<const char*>(memchr(hdrBuf, ' ', reqLineLen));
+  const char* sp1 = static_cast<const char*>(memchr(hdr, ' ', reqLineLen));
   if (!sp1) {
     send(400, "text/plain", "Bad request");
     return;
   }
-  const size_t methodLen = static_cast<size_t>(sp1 - hdrBuf);
+  const size_t methodLen = static_cast<size_t>(sp1 - hdr);
   HttpMethod method = HttpMethod::Other;
-  if (methodLen == 3 && memcmp(hdrBuf, "GET", 3) == 0) {
+  if (methodLen == 3 && memcmp(hdr, "GET", 3) == 0) {
     method = HttpMethod::Get;
-  } else if (methodLen == 4 && memcmp(hdrBuf, "POST", 4) == 0) {
+  } else if (methodLen == 4 && memcmp(hdr, "POST", 4) == 0) {
     method = HttpMethod::Post;
   }
 
@@ -611,7 +630,7 @@ void HttpServer::handleClient() {
 
   for (const auto& rr : rawRoutes) {
     if (rr.method == method && rr.uri == uri) {
-      handleRawRequest(rr, preview, previewLen, expectContinue, reqStartMs);
+      guard.drain = handleRawRequest(rr, preview, previewLen, expectContinue, reqStartMs);
       return;
     }
   }
@@ -639,6 +658,7 @@ void HttpServer::handleClient() {
   if (method == HttpMethod::Post && isFormUrlEncoded && reqContentLength > 0) {
     if (static_cast<size_t>(reqContentLength) > kMaxFormBodyBytes) {
       send(413, "text/plain", "Body too large");
+      guard.drain = true;
       return;
     }
     if (expectContinue) {

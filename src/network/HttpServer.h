@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -80,6 +81,11 @@ class HttpServer {
   int64_t reqContentLength = -1;
   bool responseSent = false;
 
+  std::unique_ptr<char[]> hdrBuf;
+  size_t hdrBufCap = 0;
+  std::unique_ptr<uint8_t[]> streamBuf;
+  size_t streamBufCap = 0;
+
   std::vector<Route> routes;
   std::vector<RawRoute> rawRoutes;
   std::function<void()> notFoundHandler;
@@ -93,6 +99,6 @@ class HttpServer {
   bool isCollectedHeader(const char* name, size_t nameLen) const;
   bool parseQueryParams(const char* data, size_t len);
   bool sendStatusAndHeaders(int status, const char* contentType, const char* lengthLine);
-  void handleRawRequest(const RawRoute& route, const uint8_t* preview, size_t previewLen, bool expectContinue,
+  bool handleRawRequest(const RawRoute& route, const uint8_t* preview, size_t previewLen, bool expectContinue,
                         unsigned long reqStartMs);
 };
