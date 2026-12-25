@@ -35,11 +35,11 @@ struct Settings {
   // Was the UI language. Kept so settings.bin stays the same size.
   uint8_t reservedLanguage = 0;
   uint8_t fontFaceIndex = 0;              // face index within a .ttc collection (0 for single-face files)
-  static constexpr uint8_t kFontEmMin = 48;
-  static constexpr uint8_t kFontEmMax = 60;
+  static constexpr uint8_t kFontEmMin = 56;
+  static constexpr uint8_t kFontEmMax = 70;
   static constexpr uint8_t kFontEmStep = 2;
-  static constexpr uint8_t kFontEmDefault = 48;
-  uint8_t fontEmPx = kFontEmDefault;      // reading em size in px: 48..60 in 2px steps
+  static constexpr uint8_t kFontEmDefault = 56;
+  uint8_t fontEmPx = kFontEmDefault;      // reading em size in px: 56..70 in 2px steps
   static constexpr uint8_t kMarginMin = 4;
   static constexpr uint8_t kMarginMax = 16;
   static constexpr uint8_t kMarginStep = 2;

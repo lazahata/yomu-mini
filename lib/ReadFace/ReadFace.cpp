@@ -200,7 +200,7 @@ bool ReadFace::load(const char* path, const uint32_t lruMaxBytes, const bool wan
   lruLimit = lruMaxBytes ? lruMaxBytes : kLruBytes;
   wantRuby = wantRubyMap;
   faceIndex_ = faceIndex > 0 ? faceIndex : 0;
-  emPx_ = (emPx >= 20 && emPx <= 64) ? emPx : kEmPx;
+  emPx_ = (emPx >= 20 && emPx <= 128) ? emPx : kEmPx;
   rubyEmPx_ = static_cast<uint8_t>((emPx_ + 1) / 2);
   if (!path || path[0] == '\0') {
     error = "no font path";
